@@ -1,19 +1,21 @@
-// Build-time SVG sanitizer for the official logo files. It only removes active or external
-// content; it never changes paths, colors or geometry (the logo must stay unchanged).
-export function sanitizeSvg(svg: string): string {
-  let out = svg;
-  out = out.replace(/<\?xml[^>]*\?>/g, (m) => m); // keep the XML declaration if present
-  out = out.replace(/<script[\s\S]*?<\/script\s*>/gi, '');
-  out = out.replace(/<script[^>]*\/>/gi, '');
-  out = out.replace(/<foreignObject[\s\S]*?<\/foreignObject\s*>/gi, '');
-  out = out.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-  // href / xlink:href only to in-document fragments
-  out = out.replace(/\s(xlink:)?href\s*=\s*("([^"]*)"|'([^']*)')/gi, (m, _x, _q, d, s) => {
-    const v = (d ?? s ?? '').trim();
-    return v.startsWith('#') ? m : '';
-  });
-  // url(...) only to in-document fragments
-  out = out.replace(/url\(\s*(['"]?)([^)'"]*)\1\s*\)/gi, (m, _q, v: string) => (v.trim().startsWith('#') ? m : 'none'));
-  out = out.replace(/@import[^;]*;/gi, '');
-  return out;
+// Build-time check for the official logo files. The logo must stay exactly as published, so
+// nothing is ever stripped or rewritten: a file with any active or external content stops the
+// build instead (fail closed). A false alarm only fails the build; it can never let content in.
+const FORBIDDEN: [RegExp, string][] = [
+  [/<\s*\/?\s*script\b/i, 'a script element'],
+  [/<\s*foreignObject\b/i, 'a foreignObject element'],
+  [/<\s*(iframe|object|embed|audio|video|animate|set|handler|listener)\b/i, 'an embedding or animation element'],
+  [/<!\s*(DOCTYPE|ENTITY)\b/i, 'a DOCTYPE or entity declaration'],
+  [/\son[a-z]*\s*=/i, 'an event handler attribute'],
+  [/javascript\s*:/i, 'a javascript: URL'],
+  [/@import\b/i, 'a CSS @import'],
+];
+
+/** Returns the SVG unchanged, or throws if it holds anything but static drawing. */
+export function checkSvg(svg: string, file = 'svg'): string {
+  for (const [re, what] of FORBIDDEN) if (re.test(svg)) throw new Error(`${file}: refused, it contains ${what}`);
+  // Links and url() may only point inside the document (#id).
+  for (const m of svg.matchAll(/\shref\s*=\s*(["'])(.*?)\1/gi)) if (!m[2].trim().startsWith('#')) throw new Error(`${file}: refused, it links outside itself (${m[2]})`);
+  for (const m of svg.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) if (!m[2].trim().startsWith('#')) throw new Error(`${file}: refused, url() points outside itself (${m[2]})`);
+  return svg;
 }

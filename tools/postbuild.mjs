@@ -9,10 +9,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let html = readFileSync(path.join(root, 'dist/index.html'), 'utf8');
 
 const sha = (s) => `'sha256-${createHash('sha256').update(s, 'utf8').digest('base64')}'`;
-const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-const styles = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]);
+// Any case and `</script >` too, so no inline script can be left out of the hash list.
+const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi)].map((m) => m[1]);
+const styles = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\b[^>]*>/gi)].map((m) => m[1]);
 if (scripts.length === 0) throw new Error('no inline script found');
-if (/<script\b[^>]*\bsrc=/.test(html) || /<link\b[^>]*rel="?stylesheet/.test(html)) throw new Error('external script or stylesheet left in the build');
+if (/<script\b[^>]*\bsrc\s*=/i.test(html) || /<link\b[^>]*rel\s*=\s*"?stylesheet/i.test(html)) throw new Error('external script or stylesheet left in the build');
 
 // Script and style hashes instead of 'unsafe-inline'. Fonts and the logo are data: URIs; three.js
 // canvas textures need nothing. No network of any kind: connect-src 'none'.
