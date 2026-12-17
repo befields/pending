@@ -18,7 +18,9 @@ const SLOT = 0.42; // world height of 250m
 const RW = 2.4, RD = 1.6; // rack width, depth
 const GAP = 1.6, ZGAP = 1.4; // between racks, extra between zones
 const LINE_Z = 3.6; // the waiting line, in front of the racks
-const ROWZ = RD + 5; // depth between the two rows on a tall screen
+const LINE_ROW = 2.5; // depth between the two parts of a long line on a tall screen
+const ROWZ = RD + 5;
+const ZONE_ROW = '\u0001row2'; // key suffix for the second-row part of a zone // depth between the two rows on a tall screen
 
 const ease = (t: number) => 1 - Math.pow(1 - t, 3);
 export function appColor(app: string, dark = true): THREE.Color {
@@ -158,6 +160,7 @@ export class Hall {
   private rackX = new Map<string, number>();
   private rackZ = new Map<string, number>();
   private rows = 1;
+  private lineRows = 1;
   private extent = { x0: -3, x1: 3, hMax: 2 };
   private rz(node: string) { return this.rackZ.get(node) ?? 0; }
 
@@ -169,7 +172,9 @@ export class Hall {
     if (this.portrait && racks.length > 3) {
       const half = racks.length / 2;
       const cuts = racks.map((_, i) => i).filter((i) => i > 0 && racks[i].zone !== racks[i - 1].zone);
-      const cut = cuts.length ? cuts.reduce((a, b) => (Math.abs(b - half) < Math.abs(a - half) ? b : a)) : Math.ceil(half);
+      const best = cuts.length ? cuts.reduce((a, b) => (Math.abs(b - half) < Math.abs(a - half) ? b : a)) : -1;
+      // Keep the rows even (a zone may span both rows); the wider row decides how small everything gets.
+      const cut = best > 0 && Math.abs(2 * best - racks.length) <= 1 ? best : Math.ceil(half);
       rows = [racks.slice(0, cut), racks.slice(cut)];
     }
     this.rows = rows.length;
@@ -201,7 +206,7 @@ export class Hall {
     const fw = Math.max(120, this.w - this.insets.right), fh = Math.max(120, this.h - this.insets.top - this.insets.bottom);
     const vfov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * fh / this.h);
     const hfov = 2 * Math.atan(Math.tan(vfov / 2) * fw / fh);
-    const height = hMax + LINE_Z + 2.5 + (this.rows === 2 ? ROWZ * 0.75 : 0);
+    const height = hMax + LINE_Z + 2.5 + (this.rows === 2 ? ROWZ * 0.75 : 0) + (this.lineRows === 2 ? LINE_ROW * 0.8 : 0);
     const dW = width / 2 / Math.tan(hfov / 2), dH = height / 2 / Math.tan(vfov / 2);
     this.camDist = Math.max(dW, dH) * (portrait ? 1.02 : 1.08) + 3;
     this.camTarget.set((x0 + x1) / 2, hMax * 0.42, LINE_Z * 0.35 - (this.rows === 2 ? ROWZ * 0.5 : 0));
@@ -234,6 +239,8 @@ export class Hall {
         this.racks.set(spec.name, r);
       }
       this.buildZones(s.racks);
+      // A long line on a tall screen waits in two rows (decided per level, so the camera holds still).
+      this.lineRows = this.portrait && s.waiting.length > 4 ? 2 : 1;
       this.fit();
     }
     const now = performance.now();
@@ -249,8 +256,10 @@ export class Hall {
       }
     }
     // Bots (waiting line).
-    const lineGap = Math.min(this.portrait ? 1.5 : 2.6, (this.extent.x1 - this.extent.x0 + (this.portrait ? 1 : 3)) / Math.max(1, s.waiting.length));
-    const lineX0 = (this.extent.x0 + this.extent.x1) / 2 - ((s.waiting.length - 1) * lineGap) / 2;
+    const two = this.lineRows === 2 && s.waiting.length > 4;
+    const perRow = two ? Math.ceil(s.waiting.length / 2) : s.waiting.length;
+    const lineGap = Math.min(this.portrait ? (two ? 2.9 : 1.5) : 2.6, (this.extent.x1 - this.extent.x0 + (this.portrait ? 1 : 3)) / Math.max(1, perRow));
+    const lineX = (i: number) => { const row = two && i >= perRow ? 1 : 0, k = row ? i - perRow : i, n = row ? s.waiting.length - perRow : perRow; return (this.extent.x0 + this.extent.x1) / 2 - ((n - 1) * lineGap) / 2 + k * lineGap + (two ? (row ? 0.5 : -0.5) * lineGap / 2 : 0); };
     const fromBot = new Map<string, THREE.Vector3>();
     for (const [name, b] of this.bots) {
       if (!s.waiting.some((x) => x.name === name)) {
@@ -259,7 +268,7 @@ export class Hall {
       }
     }
     s.waiting.forEach((spec, i) => {
-      const home = new THREE.Vector3(lineX0 + i * lineGap, 0, LINE_Z);
+      const home = new THREE.Vector3(lineX(i), 0, LINE_Z + (two && i >= perRow ? LINE_ROW : 0));
       let b = this.bots.get(spec.name);
       if (!b) {
         b = { group: this.buildBot(spec), spec, home };
@@ -380,10 +389,15 @@ export class Hall {
   private buildZones(racks: RackSpec[]) {
     for (const z of this.zones.values()) this.root.remove(z.mesh);
     this.zones.clear();
+    if (new Set(racks.map((r) => r.zone)).size < 2) return;
+    // One floor island per zone and row; the first one carries the zone's label.
     const span = new Map<string, [number, number]>();
     const zz = new Map<string, number>();
-    for (const r of racks) { const x = this.rackX.get(r.name)!; const s = span.get(r.zone) ?? [Infinity, -Infinity]; span.set(r.zone, [Math.min(s[0], x - RW / 2), Math.max(s[1], x + RW / 2)]); zz.set(r.zone, this.rz(r.name)); }
-    if (span.size < 2) return;
+    for (const r of racks) {
+      const z = this.rz(r.name), key = span.has(r.zone) && zz.get(r.zone) !== z ? `${r.zone}${ZONE_ROW}` : r.zone;
+      const x = this.rackX.get(r.name)!; const s = span.get(key) ?? [Infinity, -Infinity];
+      span.set(key, [Math.min(s[0], x - RW / 2), Math.max(s[1], x + RW / 2)]); zz.set(key, z);
+    }
     for (const [name, [a, b]] of span) {
       const w = b - a + 0.9;
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, 0.08, RD + 1.6), new THREE.MeshStandardMaterial({ color: this.dark ? 0x10203a : 0xd2deec, emissive: this.dark ? 0x0a3550 : 0x000000, emissiveIntensity: 0.5, roughness: 0.6 }));
@@ -462,8 +476,10 @@ export class Hall {
 
   dimZone(zone: string, on: boolean) {
     for (const r of this.racks.values()) if (r.spec.zone === zone) r.sinkTarget = on ? 1 : 0;
-    const z = this.zones.get(zone);
-    if (z) (z.mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = on ? 0 : 0.5;
+    for (const key of [zone, `${zone}${ZONE_ROW}`]) {
+      const z = this.zones.get(key);
+      if (z) (z.mesh.material as THREE.MeshStandardMaterial).emissiveIntensity = on ? 0 : 0.5;
+    }
   }
 
   /** Screen position (CSS px in the canvas) of a rack top, a bot or a zone; null if unknown. */
