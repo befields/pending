@@ -48,3 +48,7 @@ export const BRIEFS: Record<string, Brief> = {
 
   F: { idea: 'Everything you have learned, on one cluster.', mission: 'Place every pod. After wave 1, a-2 drains; then the log agent rolls out.' },
 };
+
+/** Who sent the ticket in each world: the team whose apps you are placing. */
+export const TEAMS: Record<number, string> = { 1: 'Shop', 2: 'Data', 3: 'ML', 4: 'Web', 5: 'Platform', 6: 'Payments', 7: 'All teams' };
+export const teamOf = (world: number) => TEAMS[world] ?? 'Shop';

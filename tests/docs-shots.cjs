@@ -23,6 +23,14 @@ const OUT = path.join(ROOT, 'docs/screenshots');
   await half('1-2', 2);
   await page.evaluate(() => { const v = window.__pending.view; v.selected = 'api'; v.clickNode('node-c'); });
   await page.waitForTimeout(700); await shot('refused');
+  // The day: users' traffic, then the drain alarm on node-2.
+  await half('3-5', 20); await page.click('.actions .btn.primary');
+  await page.waitForFunction(() => /Incident/.test(document.querySelector('.status')?.textContent || ''), null, { timeout: 10000 });
+  await page.waitForTimeout(300); await shot('incident');
+  await page.evaluate(() => window.__pending.start('1-1'));
+  await page.evaluate(() => { const v = window.__pending.view; v.coach = []; const p = v.play; for (let j = 0; j < 9; j++) { const h = p.hint(); if (h && !h.undo) p.tryPlace(h.pod, h.node); } v.render(); });
+  await page.click('.actions .btn.primary'); await page.waitForSelector('.veil .daystats', { timeout: 10000 }); await page.waitForTimeout(500); await shot('won');
+  await page.evaluate(() => document.querySelector('.veil')?.remove());
   await page.evaluate(() => window.__pending.start('3-6')); await page.waitForTimeout(300); await shot('case');
   await page.keyboard.press('l');
   await half('5-2', 4); await shot('light');

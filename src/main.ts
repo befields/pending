@@ -1,7 +1,7 @@
 // Boot, screens and navigation. Game rules live in src/game; this file only shows them.
 import './ui/style.css';
 import { LEVELS, BOOTH } from './content/levels.ts';
-import { BRIEFS } from './content/briefs.ts';
+import { BRIEFS, teamOf } from './content/briefs.ts';
 import { BASICS, FIELD_GUIDE, GLOSSARY, GO_DEEPER, NEW_WORDS, QUESTIONS, TITLE_LEARN, WORLDS, type Question } from './content/teach.ts';
 import type { CaseLevel, Level, PuzzleLevel } from './game/level.ts';
 import type { Difficulty, Miss, Play } from './game/play.ts';
@@ -15,7 +15,7 @@ import { store, run } from './store.ts';
 import { sfx } from './audio/sfx.ts';
 import { createLogo } from './ui/logo.ts';
 import { $, clear, h, shuffle, yaml } from './ui/dom.ts';
-import { PlayView, eventLine, missList, overlay } from './ui/playview.ts';
+import { PlayView, eventLine, missList, overlay, type DayStats } from './ui/playview.ts';
 
 const ui = $('#ui')!;
 const canvas = $<HTMLCanvasElement>('#stage')!;
@@ -24,7 +24,7 @@ const reduce = matchMedia('(prefers-reduced-motion: reduce)');
 let hall: Hall | null = null;
 try { hall = new Hall(canvas); } catch { canvas.style.display = 'none'; document.documentElement.classList.add('no3d'); }
 // A stand-in when WebGL is unavailable: the labels then sit in plain rows and carry the whole game.
-const nullHall = { setState() {}, select() {}, showGhost() {}, flash() {}, bounce() {}, dimZone() {}, resize() {}, setTheme() {}, setOverlay() {}, setInsets() {}, anchor: () => null, frames: 0, motion: false, sway: false, paused: true, onPick: null, onHover: null } as unknown as Hall;
+const nullHall = { setState() {}, select() {}, showGhost() {}, flash() {}, bounce() {}, dimZone() {}, resize() {}, setTheme() {}, setOverlay() {}, setInsets() {}, traffic: (_ms: number, _hit: () => void, done: () => void) => { done(); return false; }, stopTraffic() {}, alarm() {}, anchor: () => null, frames: 0, motion: false, sway: false, users: false, paused: true, onPick: null, onHover: null } as unknown as Hall;
 const B = () => hall ?? nullHall;
 
 type Screen = 'basics' | 'title' | 'map' | 'intro' | 'play' | 'case' | 'check' | 'review' | 'how' | 'options' | 'learned';
@@ -98,11 +98,17 @@ function go(s: Screen) {
 function page(...kids: (Node | string | null | false)[]) { const p = h('main', { class: 'page' }, ...kids); ui.append(p); return p; }
 const back = (to: () => void, label = 'Back') => h('button', { class: 'btn', onclick: to }, label);
 function show(...kids: (Node | string | null | false)[]) { modalOpen?.close(); const m = overlay(...kids); modalOpen = { close: () => { m.close(); modalOpen = null; } }; return modalOpen; }
+/** Three ways in. New to this (the default) builds up from zero; the other two skip the teaching screens. */
+const MODES: Record<Difficulty, { label: string; tip: string }> = {
+  easy: { label: 'New to this', tip: 'Start from zero: the basics first, a guided first level, plain words on every pod, 5 chances per level' },
+  normal: { label: 'I know the basics', tip: 'You know pods and nodes: no intro or coach, the real YAML and describe output first, 3 chances per level' },
+  expert: { label: 'Expert', tip: 'Run clusters already: YAML only, no hints on the pods, 1 chance per level' },
+};
+const beginner = () => store.difficulty === 'easy';
 function diffSeg() {
-  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Difficulty' });
-  const tips: Record<Difficulty, string> = { easy: '5 chances, plain-English pod lines', normal: '3 chances', expert: '1 chance, YAML only' };
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'How much you know already' });
   for (const d of ['easy', 'normal', 'expert'] as Difficulty[]) {
-    seg.append(h('button', { 'aria-pressed': store.difficulty === d ? 'true' : 'false', title: tips[d], onclick: () => { store.difficulty = d; seg.replaceWith(diffSeg()); } }, d[0].toUpperCase() + d.slice(1)));
+    seg.append(h('button', { 'aria-pressed': store.difficulty === d ? 'true' : 'false', title: MODES[d].tip, onclick: () => { store.difficulty = d; seg.replaceWith(diffSeg()); } }, MODES[d].label));
   }
   return seg;
 }
@@ -117,10 +123,11 @@ function title() {
     h('p', { class: 'sub' }, `You are the ${PLATFORM} scheduler. Put every pod on a machine that has room for it.`),
     h('div', { class: 'card learn' }, h('div', { class: 'kicker' }, "What you'll learn"), h('ul', {}, ...TITLE_LEARN.map((l) => h('li', {}, l)))),
     h('div', { class: 'row', style: 'justify-content:center' },
-      h('button', { class: 'btn primary big', onclick: () => { if (!store.seenGuide('basics')) return basics(0); const n = nextLevel(); if (n && !store.solved('1-1')) intro(n); else map(); } }, store.solved('1-1') ? 'Continue' : 'Start here'),
+      h('button', { class: 'btn primary big', onclick: () => { if (beginner() && !store.seenGuide('basics')) return basics(0); const n = nextLevel(); if (n && !store.solved('1-1')) intro(n); else map(); } }, store.solved('1-1') ? 'Continue' : 'Start here'),
       h('button', { class: 'btn big', onclick: () => startBooth() }, 'Booth run · 4 puzzles'),
     ),
-    h('div', { class: 'row', style: 'justify-content:center' }, diffSeg(),
+    h('div', { class: 'mode-pick' }, h('span', { class: 'kicker' }, 'I am'), diffSeg()),
+    h('div', { class: 'row', style: 'justify-content:center' },
       h('button', { class: 'btn', onclick: map }, 'Levels'), h('button', { class: 'btn', onclick: how }, 'How to play'),
       h('button', { class: 'btn', onclick: options }, 'Options'), h('button', { class: 'btn', onclick: learned }, 'What I learned')),
     h('p', { class: 'foot' }, 'Runs offline in this one file. Progress stays in this browser.'),
@@ -213,12 +220,13 @@ function intro(l: Level) {
   page(h('div', { class: 'card' },
     h('div', { class: 'kicker' }, `${l.world === 7 ? 'Finale' : `World ${l.world} · ${w.name}`} · ${l.id}${booth ? ` · booth ${booth.i + 1}/${booth.ids.length}` : ''}`),
     h('h2', {}, l.title),
+    l.kind === 'puzzle' ? h('div', { class: 'ticket' }, h('b', {}, `Ticket from the ${teamOf(l.world)} team`), h('span', {}, 'Get their apps running and keep them up while users arrive.')) : null,
     BRIEFS[l.id] ? h('div', { class: 'brief' },
       h('div', { class: 'kicker' }, 'The idea'), h('p', { class: 'idea' }, BRIEFS[l.id].idea),
       h('div', { class: 'kicker' }, 'Your mission'), h('p', { class: 'mission' }, BRIEFS[l.id].mission)) : h('p', {}, l.goal),
     l.kind === 'case' ? h('p', { class: 'dim' }, 'Why Pending? One pod is stuck. Read the event and the specs, then pick the one change that gets it running.') : tl,
     first && l.world < 7 ? h('div', {}, h('div', { class: 'kicker' }, 'In this world you learn to'), h('ul', {}, ...w.learn.map((x) => h('li', {}, x)))) : null,
-    first && NEW_WORDS[l.world] ? h('div', {}, h('div', { class: 'kicker' }, 'New words'), h('dl', { class: 'glossary compact' }, ...NEW_WORDS[l.world].flatMap((t) => { const d = GLOSSARY.find(([k]) => k === t); return d ? [h('dt', {}, d[0]), h('dd', {}, d[1])] : []; }))) : null,
+    first && beginner() && NEW_WORDS[l.world] ? h('div', {}, h('div', { class: 'kicker' }, 'New words'), h('dl', { class: 'glossary compact' }, ...NEW_WORDS[l.world].flatMap((t) => { const d = GLOSSARY.find(([k]) => k === t); return d ? [h('dt', {}, d[0]), h('dd', {}, d[1])] : []; }))) : null,
     ...(l.kind === 'puzzle' && l.guided ? [] : newTopics.map(guideCard)),
     h('div', { class: 'row' }, back(booth ? title : map, booth ? 'Quit' : 'Levels'), h('span', { class: 'spacer' }),
       h('button', { class: 'btn primary big', onclick: () => { newTopics.forEach((t) => store.markGuide(t)); start(l); } }, 'Start')),
@@ -236,11 +244,11 @@ function start(l: Level) {
   if (!run.levels.includes(l.id)) run.levels.push(l.id);
   view = new PlayView({
     hall: B(), placeStage, glossary, quit: () => (booth ? title() : map()),
-    won: (p) => won(l, p), failed: (p) => failed(l, p),
+    won: (p, day) => won(l, p, undefined, undefined, day), failed: (p) => failed(l, p),
   }, l, store.difficulty, ui);
 }
 
-function won(l: Level, p: Play | null, stars = p?.stars() ?? 1, misses: Miss[] = p?.misses ?? []) {
+function won(l: Level, p: Play | null, stars = p?.stars() ?? 1, misses: Miss[] = p?.misses ?? [], day?: DayStats) {
   store.setStars(l.id, stars);
   run.misses.push(...misses);
   for (const t of l.teaches ?? []) store.addLearned(t, l.aha);
@@ -255,7 +263,9 @@ function won(l: Level, p: Play | null, stars = p?.stars() ?? 1, misses: Miss[] =
     if (nx) intro(nx); else map();
   };
   show(h('div', { class: 'kicker' }, `${l.id} solved`), h('div', { class: 'stars', 'aria-label': `${stars} of 3 stars` }, '★'.repeat(stars) + '☆'.repeat(3 - stars)),
-    h('h2', {}, l.title), h('p', {}, l.aha),
+    h('h2', {}, l.title),
+    day ? h('div', { class: 'daystats' }, h('div', {}, h('b', {}, day.served.toLocaleString('en-US')), h('span', {}, 'users served')), h('div', {}, h('b', {}, `${day.uptime}%`), h('span', {}, 'uptime')), h('div', {}, h('b', {}, `${teamOf(l.world)}`), h('span', {}, 'team happy'))) : null,
+    h('p', {}, l.aha),
     misses.length ? h('details', {}, h('summary', {}, `Refused ${misses.length} time${misses.length === 1 ? '' : 's'}`), ...missList(misses)) : null,
     h('div', { class: 'row' }, booth ? null : h('button', { class: 'btn', onclick: map }, 'Levels'), h('button', { class: 'btn', onclick: () => intro(l) }, 'Replay'), h('span', { class: 'spacer' }),
       h('button', { class: 'btn primary', onclick: after }, 'Next')));
@@ -369,7 +379,7 @@ function finaleReview() {
   page(h('div', { class: 'card' }, h('div', { class: 'kicker' }, 'Cluster complete'), h('h2', {}, 'You are the scheduler now'),
     h('ul', {}, ...WORLDS.flatMap((w) => w.canNow.slice(0, 1)).map((c) => h('li', {}, c))),
     run.misses.length ? h('details', {}, h('summary', {}, `Your misses this run (${run.misses.length})`), ...missList(run.misses)) : null,
-    deeper(), h('p', { class: 'dim' }, 'Try Expert: one chance per level, YAML only.'),
+    deeper(), h('p', { class: 'dim' }, 'Ready for more? Switch to I know the basics or Expert on the title screen and play again with the real YAML only.'),
     h('div', { class: 'row' }, back(title, 'Title'), h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: map }, 'Levels'))));
 }
 function startBooth() { run.clear(); booth = { ids: [...BOOTH], i: 0 }; intro(byId(BOOTH[0])); }
@@ -407,7 +417,7 @@ function options() {
   };
   page(h('div', { class: 'card' }, h('h2', {}, 'Options'),
     h('div', { class: 'opts' },
-      h('div', { class: 'row' }, 'Difficulty', diffSeg()),
+      h('div', { class: 'row' }, 'I am', diffSeg()),
       toggle('Dark theme', () => store.theme === 'dark', (v) => { store.theme = v ? 'dark' : 'light'; applyTheme(); }),
       toggle('Motion', () => store.motion, (v) => { store.motion = v; applyMotion(); }),
       toggle('Sound', () => store.sound, (v) => { store.sound = v; }),

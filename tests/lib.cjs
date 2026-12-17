@@ -78,11 +78,13 @@ async function solveWithClicks(page) {
       const pp = p.pendingPreempt ? { node: p.pendingPreempt.node, victims: p.pendingPreempt.victims.map((v) => v.name) } : null;
       const v = window.__pending.view;
       const coach = v.coaching ? v.coach[v.coachAt] : null;
-      return { phase: p.phase, veil, stars, hint, pp, coach, toast: !!document.querySelector('.toast'), sel: v.selected };
+      return { phase: p.phase, veil, stars, hint, pp, coach, toast: !!document.querySelector('.toast'), sel: v.selected, busy: !!v.busy };
     });
     if (st.stars) return st.stars;
     if (st.phase === 'none') throw new Error('no puzzle running');
     if (st.veil) { await continueDialog(page); continue; }
+    // Users' traffic or an incident is playing: the board takes no clicks until it ends.
+    if (st.busy) { await page.waitForFunction(() => !window.__pending.view?.busy, null, { timeout: 15000, polling: 100 }); continue; }
     if (st.toast) { await page.keyboard.press('Escape'); continue; }
     if (st.phase === 'won') { await page.waitForSelector('.veil', { timeout: 15000 }); continue; }
     // The guided level: do what the coach asks.

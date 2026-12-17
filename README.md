@@ -40,14 +40,16 @@ The last level of each world is a **Why Pending?** case: one stuck pod, its real
 
 Open `pending.html` by double-clicking it. It needs no network.
 
-**New to Kubernetes and OpenShift?** Press **Start here**. Four short screens explain pods, nodes and the scheduler with the 3D hall, then the first level walks you through one move at a time: a coach bubble points at what to click, lets you make one safe mistake to see what a refusal looks like, and hands over once you've got it. **Terms** (top right, any time) opens a plain-English glossary, and each world's first level card lists the new words it uses.
+**Pick how much you know** on the title screen: **New to this** (the default), **I know the basics** or **Expert**.
+
+**New to Kubernetes and OpenShift?** Keep **New to this** and press **Start here**. Four short screens explain pods, nodes and the scheduler with the 3D hall, then the first level walks you through one move at a time: a coach bubble points at what to click, lets you make one safe mistake to see what a refusal looks like, and hands over once you've got it. **Terms** (top right, any time) opens a plain-English glossary, and each world's first level card lists the new words it uses.
 
 Click a pod, then click a rack. Every move gets a clear answer:
 
 - **Right:** a green line says the pod is running on that node, the rack flashes green and the pod drops into it.
-- **Wrong:** the rack shakes red and a card says what the scheduler saw, why it said no, and the exact event a real cluster prints. Wide screens also open the pod's spec with the deciding field highlighted. It costs a heart (♥ top right); out of hearts, the level resets.
+- **Wrong:** the rack shakes red and a card says what the scheduler saw, why it said no, and the exact event a real cluster prints. Wide screens also open the pod's spec with the deciding field highlighted. It costs some **uptime** (the green bar top right); at 0% the level resets.
 
-When every pod that can run has a rack, the **Schedule** button pulses; press it. No mistakes and no hints earns three stars.
+Each level is a ticket from a team (Shop, Data, ML, Web, Platform, Payments) asking you to get their apps running. When every pod that can run has a rack, the **Schedule** button pulses; press it. Users then pour in through the gateway behind the racks, and each running pod lights up as it answers them; the **users served** counter climbs. If a node is drained for repairs or a zone loses power, an alarm flashes on those racks first, then a card shows whether the apps stayed up. The win card shows users served, uptime and stars. No mistakes and no hints earns three stars.
 
 | | Keyboard | Mouse / touch |
 | --- | --- | --- |
@@ -62,7 +64,12 @@ When every pod that can run has a rack, the **Schedule** button pulses; press it
 
 ### Modes
 
-- **Levels:** 37 levels over six worlds and a finale. Difficulty: **Easy** (5 hearts, a plain-English line for the pod in hand), **Normal** (3 hearts), **Expert** (1 heart, YAML only). Easy and Normal warn you when a pod no longer fits on any node.
+- **Levels:** 37 levels over six worlds and a finale, in three ways to play:
+  - **New to this** (default): the basics screens, the guided first level, a plain-English line and rule tags on every pod, 5 chances per level.
+  - **I know the basics:** no intro or coach; the pod's real YAML and the node's `describe` output open first; 3 chances.
+  - **Expert:** YAML only, no rule tags on the pods, 1 chance.
+
+  The first two warn you when a pod no longer fits on any node.
 - **Booth run:** four levels in a row (limits, tolerations, spread, one Why Pending? case), about five minutes, then a review.
 
 Progress is saved in this browser only.
@@ -85,6 +92,14 @@ Progress is saved in this browser only.
   <tr>
     <td align="center">Placing pods</td>
     <td align="center">A refusal, with the real event</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/incident.webp" alt="After Schedule, an incident: a red beacon flashes on the node-2 rack as it is drained, the users-served counter reads in the hundreds and the uptime bar is full"></td>
+    <td width="50%"><img src="docs/screenshots/won.webp" alt="The win card for the first level: three stars, users served, 100% uptime and the Shop team happy"></td>
+  </tr>
+  <tr>
+    <td align="center">Keep the cluster alive: an incident</td>
+    <td align="center">Users served and uptime</td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/case.webp" alt="Why Pending? case: the FailedScheduling event, the pod YAML and four possible fixes"></td>

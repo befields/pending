@@ -11,13 +11,15 @@ import { appCss, type Hall, type HallState } from '../render/hall.ts';
 import { sfx } from '../audio/sfx.ts';
 import { clear, h, yaml } from './dom.ts';
 import { readNode, readPod, ruleTags } from './readout.ts';
-import { BRIEFS } from '../content/briefs.ts';
+import { BRIEFS, teamOf } from '../content/briefs.ts';
 
 const BIG = 65536;
+/** What the users saw during a level: requests served and how much of the error budget is left. */
+export interface DayStats { served: number; uptime: number }
 export interface PlayHost {
   hall: Hall;
   placeStage(on: boolean): void;
-  won(play: Play): void;
+  won(play: Play, day: DayStats): void;
   failed(play: Play): void;
   quit(): void;
   glossary(): void;
@@ -51,9 +53,9 @@ function coachSteps(l: PuzzleLevel): CoachStep[] {
     { target: `node:${tight.name}`, next: true, text: `These racks are nodes: the machines. Each lit slot is a quarter of a CPU that is still free, so 4 slots make 1 CPU. ${tight.name} has ${cpuWords(tight.allocatable.cpu)} free.` },
     { target: `pod:${big.name}`, expect: 'select', pod: big.name, text: `Click ${big.name} to pick it up.` },
     { target: `node:${tight.name}`, expect: 'refuse', pod: big.name, node: tight.name, text: `Let's see what happens on a node that is too small. Click ${tight.name}.` },
-    { target: `node:${roomy.name}`, expect: 'place', pod: big.name, node: roomy.name, text: `${tight.name} said no: it has ${cpuWords(tight.allocatable.cpu)} free and ${big.name} needs ${cpuWords(bigCpu)}. That one was free; later each mistake costs a heart. Now put ${big.name} on ${roomy.name}.` },
+    { target: `node:${roomy.name}`, expect: 'place', pod: big.name, node: roomy.name, text: `${tight.name} said no: it has ${cpuWords(tight.allocatable.cpu)} free and ${big.name} needs ${cpuWords(bigCpu)}. That one was free; later each wrong move costs uptime, the share of time your users can reach your apps. Now put ${big.name} on ${roomy.name}.` },
     { target: `node:${roomy.name}`, expect: 'allPlaced', text: `${big.name} is running on ${roomy.name}, and ${roomy.name} is full. Now place ${small.map((p) => p.name).join(' and ')} yourself, on nodes with room.` },
-    { target: 'schedule', expect: 'schedule', text: 'Every pod has a node. Press Schedule to start them and finish the level.' },
+    { target: 'schedule', expect: 'schedule', text: 'Every pod has a node. Press Schedule to start them. Then watch: users arrive and your pods answer them.' },
   ];
 }
 
@@ -64,6 +66,14 @@ export class PlayView {
   drawer: { kind: 'pod' | 'node'; name: string; highlight?: string } | null = null;
   drawerOpen = false;
   victims = new Set<string>();
+  /** True while users' traffic runs or an incident plays out; clicks wait until it ends. */
+  busy = false;
+  /** While the day plays, the hall keeps showing the cluster as it was when users arrived. */
+  private holdHall = false;
+  served = 0;
+  private servedEl: HTMLElement | null = null;
+  private zoneSnap = new Map<string, string>();
+  private dayTimer = 0;
   hintNode: string | null = null;
   private refusalEl: HTMLElement | null = null;
   private modal: { close: () => void } | null = null;
@@ -82,18 +92,19 @@ export class PlayView {
     this.root = root;
     this.play = new Play(level, difficulty);
     this.topics = new Set(WORLDS.filter((w) => w.n <= level.world).flatMap((w) => w.topics));
-    if (level.guided) this.coach = coachSteps(level);
+    if (level.guided && difficulty === 'easy') this.coach = coachSteps(level);
     else this.selected = this.play.queue[0]?.name ?? null;
     this.drawerOpen = !level.guided && level.world > 1 && innerWidth > 1100;
-    host.hall.onPick = (p) => { if (this.modal) return; if (p.kind === 'pod') this.clickPod(p.name); else if (p.kind === 'chip') this.clickChip(p.name); else this.clickNode(p.name); };
+    host.hall.onPick = (p) => { if (this.modal || this.busy) return; if (p.kind === 'pod') this.clickPod(p.name); else if (p.kind === 'chip') this.clickChip(p.name); else this.clickNode(p.name); };
     host.hall.onHover = (node) => { const s = this.selected && this.play.pod(this.selected); host.hall.showGhost(s ? node : null, s ? requests(s).cpu : 0); };
     host.placeStage(true);
     host.hall.sway = false;
+    host.hall.users = true;
     this.syncHall(false);
     this.render();
   }
 
-  destroy() { this.refusalEl?.remove(); this.modal?.close(); clearTimeout(this.okTimer); this.host.hall.onPick = null; this.host.hall.onHover = null; this.host.hall.setOverlay(null); this.host.hall.sway = true; this.host.placeStage(false); }
+  destroy() { clearTimeout(this.dayTimer); this.host.hall.stopTraffic(); this.host.hall.alarm([]); this.refusalEl?.remove(); this.modal?.close(); clearTimeout(this.okTimer); this.host.hall.onPick = null; this.host.hall.onHover = null; this.host.hall.setOverlay(null); this.host.hall.sway = true; this.host.hall.users = false; this.host.placeStage(false); }
 
   private get coachStep(): CoachStep | null { return this.coach[this.coachAt] ?? null; }
   get coaching() { return !!this.coachStep; }
@@ -119,13 +130,16 @@ export class PlayView {
     clear(this.root);
     const placedNow = p.placedThisWave().size;
     const total = placedNow + p.queue.length;
-    const hearts = h('div', { class: 'hearts', title: 'Mistakes you can still make before the level resets', 'aria-label': `${p.refusalsLeft} mistakes left` });
-    for (let i = 0; i < p.refusalsLeft + p.refusalsUsed; i++) hearts.append(h('span', { class: i < p.refusalsLeft ? 'on' : '' }, '♥'));
+    const hearts = h('div', { class: 'hearts uptime', title: 'Uptime: each wrong move costs some. At zero the level resets.', 'aria-label': `Uptime ${this.uptime()}%, ${p.refusalsLeft} mistakes left` },
+      h('small', {}, 'Uptime'), h('i', { class: 'bar' }, ...Array.from({ length: p.refusalsLeft + p.refusalsUsed }, (_, i) => h('span', { class: i < p.refusalsLeft ? 'on' : '' }))), h('b', {}, `${this.uptime()}%`));
+    this.servedEl = h('b', {}, this.served.toLocaleString('en-US'));
+    const served = h('div', { class: 'served', title: 'Requests from users that your running pods answered' }, this.servedEl, h('span', {}, 'users served'));
     const top = h('header', { class: 'hud-top' },
       h('button', { class: 'icon-btn', onclick: () => this.host.quit(), 'aria-label': 'Back to the levels' }, '‹'),
-      h('div', { class: 'lvl-title' }, h('div', {}, h('span', { class: 'lid' }, this.level.id), h('b', {}, this.level.title)), h('span', { class: 'goal' }, BRIEFS[this.level.id]?.mission ?? this.level.goal)),
+      h('div', { class: 'lvl-title' }, h('div', {}, h('span', { class: 'lid' }, this.level.id), h('span', { class: 'team' }, `${teamOf(this.level.world)} team`), h('b', {}, this.level.title)), h('span', { class: 'goal' }, BRIEFS[this.level.id]?.mission ?? this.level.goal)),
       this.timeline(),
       total ? h('div', { class: 'progress', 'aria-label': 'Pods placed' }, h('b', {}, `${placedNow}/${total}`), h('span', {}, 'placed')) : null,
+      served,
       hearts,
       h('button', { class: 'btn small ghost', onclick: () => this.showIdea(), title: 'The idea of this level and what to do' }, 'Idea'),
       h('button', { class: 'btn small ghost', onclick: () => this.host.glossary() }, 'Terms'),
@@ -151,6 +165,7 @@ export class PlayView {
     }
     const arriving = p.pendingPreempt?.pod;
     for (const pod of [...(arriving ? [arriving] : []), ...p.queue, ...p.waiting]) ov.append(this.botTag(pod, pod === arriving, p.waiting.includes(pod)));
+    ov.append(h('div', { class: 'gate-tag', 'data-anchor': 'gate:', 'data-align': 'top' }, 'Users'));
     const step = this.coachStep;
     if (step) ov.append(this.coachBubble(step));
 
@@ -167,11 +182,11 @@ export class PlayView {
         : h('span', { class: 'dim' }, p.phase === 'preemptNode' ? 'Click the node the scheduler preempts on.' : victimMode ? 'Click the pods it evicts, then Evict.' : p.queue.length ? 'Click a waiting pod to pick it up.' : '')),
       h('div', { class: `status ${status.kind}`, role: 'status' }, status.text),
       h('div', { class: 'actions' },
-        h('button', { class: 'btn ghost', onclick: () => this.undo(), disabled: !p.canUndo() || !!step, 'aria-keyshortcuts': 'U' }, 'Undo'),
-        h('button', { class: 'btn ghost', onclick: () => this.hint(), disabled: p.phase !== 'placing' || !!step, 'aria-keyshortcuts': 'H' }, 'Hint'),
+        h('button', { class: 'btn ghost', onclick: () => this.undo(), disabled: !p.canUndo() || !!step || this.busy, 'aria-keyshortcuts': 'U' }, 'Undo'),
+        h('button', { class: 'btn ghost', onclick: () => this.hint(), disabled: p.phase !== 'placing' || !!step || this.busy, 'aria-keyshortcuts': 'H' }, 'Hint'),
         victimMode
-          ? h('button', { class: 'btn primary big', onclick: () => this.confirmVictims() }, `Evict${this.victims.size ? ` ${this.victims.size}` : ''}`)
-          : h('button', { class: `btn primary big${allPlaced ? ' pulse' : ''}`, 'data-coach': 'schedule', onclick: () => this.schedule(), disabled: !canSched || (!!step && step.expect !== 'schedule'), title: canSched ? '' : 'Place every pod that can run first', 'aria-keyshortcuts': 'S' }, 'Schedule'),
+          ? h('button', { class: 'btn primary big', onclick: () => this.confirmVictims(), disabled: this.busy }, `Evict${this.victims.size ? ` ${this.victims.size}` : ''}`)
+          : h('button', { class: `btn primary big${allPlaced ? ' pulse' : ''}`, 'data-coach': 'schedule', onclick: () => this.schedule(), disabled: !canSched || this.busy || (!!step && step.expect !== 'schedule'), title: canSched ? '' : 'Place every pod that can run first', 'aria-keyshortcuts': 'S' }, 'Schedule'),
       ),
     );
     const drawer = this.drawerOpen ? this.drawerEl() : null;
@@ -181,7 +196,7 @@ export class PlayView {
     const vw = window.innerWidth, vh = window.innerHeight;
     const dr = drawer && vw > 760 ? vw - drawer.getBoundingClientRect().left : 0;
     this.host.hall.setInsets(top.getBoundingClientRect().bottom + 8, dr, vh - bottom.getBoundingClientRect().top + 8);
-    this.syncHall();
+    if (!this.holdHall) this.syncHall();
   }
 
   private status(allPlaced: boolean): { kind: string; text: string } {
@@ -271,7 +286,7 @@ export class PlayView {
     // Plain words first; the real text underneath, folded unless a mistake points into it.
     const raw = (title: string, body: HTMLElement[]) => {
       const det = h('details', { class: 'raw' }, h('summary', {}, title), ...body);
-      if (d.highlight || this.difficulty === 'expert') det.setAttribute('open', '');
+      if (d.highlight || this.difficulty !== 'easy') det.setAttribute('open', '');
       return det;
     };
     if (d.kind === 'pod') {
@@ -317,6 +332,7 @@ export class PlayView {
   }
 
   clickPod(name: string) {
+    if (this.busy) return;
     const p = this.play;
     if (!p.pod(name)) { this.drawer = { kind: 'pod', name }; this.drawerOpen = true; this.render(); return; }
     this.select(name);
@@ -338,6 +354,7 @@ export class PlayView {
   }
 
   clickChip(name: string) {
+    if (this.busy) return;
     const p = this.play;
     const on = p.cluster.placed.find((x) => x.pod.name === name);
     if (!on) return;
@@ -359,6 +376,7 @@ export class PlayView {
   }
 
   clickNode(node: string) {
+    if (this.busy) return;
     const p = this.play;
     const s = this.coachStep;
     if (s?.next) return;
@@ -402,7 +420,7 @@ export class PlayView {
       h('div', { class: 'kicker' }, 'What the cluster says'),
       eventLine('Warning', 'FailedScheduling', `pod/${pod}`, res.message),
       h('div', { class: 'row' },
-        h('span', { class: 'dim' }, free ? 'This one was free.' : p.refusalsLeft === 0 ? 'No hearts left: one more mistake resets the level.' : `${p.refusalsLeft} heart${p.refusalsLeft === 1 ? '' : 's'} left.`),
+        h('span', { class: 'dim' }, free ? 'This one was free.' : p.refusalsLeft === 0 ? 'Uptime is at 0%: one more mistake resets the level.' : `Uptime now ${this.uptime()}%.`),
         h('span', { class: 'spacer' }),
         this.drawerOpen ? null : h('button', { class: 'btn small', onclick: () => { this.dismissRefusal(); this.drawerOpen = true; this.render(); } }, 'Show in the spec'),
       ),
@@ -445,7 +463,9 @@ export class PlayView {
   schedule() {
     const p = this.play;
     this.dismissRefusal();
+    if (this.busy) return;
     const before = p.wave;
+    this.zoneSnap = new Map(p.cluster.nodes.map((n) => [n.name, n.zone]));
     const res = p.schedule();
     if (this.coachStep?.expect === 'schedule') this.coachAt++;
     if (!res.ok && res.reason === 'stuck') {
@@ -460,19 +480,56 @@ export class PlayView {
       return;
     }
     if (!res.ok) {
+      sfx.schedule();
+      this.runDay(() => this.incident(res.event, true, () => this.brokeCard(res)));
+      return;
+    }
+    sfx.schedule();
+    if (res.next === 'preemptNode') { this.runDay(() => { this.selected = null; this.say(`${p.pendingPreempt!.pod.name} has no room. Click the node the scheduler will preempt on.`, 'warn'); this.syncHall(); this.render(); this.arrival(res.event!); }); return; }
+    this.runDay(() => (res.event ? this.incident(res.event, false, () => this.afterAdvance(res, before)) : this.afterAdvance(res, before)));
+  }
+
+  private brokeCard(res: Extract<ScheduleResult, { ok: false; reason: 'event' }>) {
+    const p = this.play;
+    {
       this.eventEffect(res.event, true);
       const m = this.show(
-        h('div', { class: 'kicker bad' }, evLabel(res.event)), h('h2', {}, 'That plan broke'),
+        h('div', { class: 'kicker bad' }, `Outage · ${evLabel(res.event)}`), h('h2', {}, 'That plan broke'),
         h('p', {}, res.message),
         res.detail ? eventLine('Warning', 'FailedScheduling', res.detail.split(':')[0], res.detail.slice(res.detail.indexOf(':') + 2)) : null,
         h('p', { class: 'why' }, p.misses[p.misses.length - 1]?.why ?? ''),
         h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: () => { m.close(); if (res.event.kind === 'zoneDown') this.host.hall.dimZone(res.event.zone, false); this.retry(); } }, `Try wave ${p.wave + 1} again`)),
       );
-      return;
     }
-    sfx.schedule();
-    if (res.next === 'preemptNode') { this.selected = null; this.say(`${p.pendingPreempt!.pod.name} has no room. Click the node the scheduler will preempt on.`, 'warn'); this.syncHall(); this.render(); this.arrival(res.event!); return; }
-    this.afterAdvance(res, before);
+  }
+
+  // ------------------------------------------------------------------ the day: users, then incidents
+  /** Up-time as users see it: the share of the error budget (hearts) still left. */
+  uptime() { const p = this.play; const t = p.refusalsLeft + p.refusalsUsed; return t ? Math.round((100 * p.refusalsLeft) / t) : 100; }
+  private bumpServed(n: number) { this.served += n; if (this.servedEl) this.servedEl.textContent = this.served.toLocaleString('en-US'); }
+  /** Users' requests pour in and the running pods answer them; then `then` runs. */
+  private runDay(then: () => void) {
+    const running = this.play.cluster.placed.filter((x) => !x.pod.daemonSet).length;
+    let hits = 0;
+    this.busy = true; this.holdHall = true;
+    this.say('Users are arriving: your running pods answer them.', 'ok');
+    this.render();
+    this.host.hall.traffic(1800, () => { hits++; this.bumpServed(10); }, () => {
+      if (!hits) this.bumpServed(running * 40);
+      this.busy = false; this.holdHall = false;
+      then();
+    });
+  }
+  /** Drains and zone failures sound an alarm on the racks they hit before the card explains them. */
+  private incident(e: GameEvent, failed: boolean, then: () => void) {
+    const nodes = e.kind === 'drain' ? [e.node] : e.kind === 'zoneDown' ? [...this.zoneSnap].filter(([, z]) => z === e.zone).map(([n]) => n) : [];
+    if (!nodes.length) { then(); return; }
+    this.busy = true; this.holdHall = true;
+    this.host.hall.alarm(nodes);
+    sfx.refuse();
+    this.say(`Incident: ${evLabel(e)}${failed ? '. Users are getting errors.' : '. Do the apps stay up?'}`, 'warn');
+    this.render();
+    this.dayTimer = window.setTimeout(() => { this.host.hall.alarm([]); this.busy = false; this.holdHall = false; then(); }, this.host.hall.motion ? 1100 : 0);
   }
 
   private afterAdvance(res: Extract<ScheduleResult, { ok: true }>, before: number) {
@@ -482,7 +539,7 @@ export class PlayView {
     if (res.event) this.eventEffect(res.event, false);
     this.syncHall();
     this.render();
-    const after = () => { if (p.phase === 'won') { sfx.win(); this.host.won(p); } };
+    const after = () => { if (p.phase === 'won') { sfx.win(); this.host.won(p, { served: this.served, uptime: this.uptime() }); } };
     const wait = this.host.hall.motion ? 650 : 0;
     if (res.event) setTimeout(() => this.eventCard(res.event!, res.requeued, after), wait);
     else if (p.phase === 'won') setTimeout(after, wait);
@@ -570,6 +627,7 @@ export class PlayView {
   key(e: KeyboardEvent): boolean {
     const p = this.play;
     if (this.modal) return false;
+    if (this.busy) return e.key !== 'Escape';
     if (e.key === 'Escape') { if (this.dismissRefusal()) return true; if (this.drawerOpen) { this.drawerOpen = false; this.render(); return true; } if (this.selected && !this.coachStep) { this.selected = null; this.host.hall.select(null); this.render(); return true; } return false; }
     if (/^[1-9]$/.test(e.key)) { const n = p.cluster.nodes[Number(e.key) - 1]; if (n) { this.clickNode(n.name); return true; } }
     if (e.key === '[' || e.key === ']') {

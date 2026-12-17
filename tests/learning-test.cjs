@@ -5,6 +5,9 @@ const { launch, check, done, open, continueDialog, solveWithClicks, skipCoach, p
   const browser = await launch();
   const page = await open(browser);
 
+  // New to this is the default way in.
+  check((await page.locator('.seg button[aria-pressed="true"]').innerText()) === 'New to this', 'the default mode is New to this');
+
   // Brand new: Start here teaches the words first, then the guided level walks through one move at a time.
   await page.click('button:has-text("Start here")');
   check((await page.evaluate(() => window.__pending.screen)) === 'basics', 'Start here opens the basics before any level');
@@ -30,6 +33,9 @@ const { launch, check, done, open, continueDialog, solveWithClicks, skipCoach, p
   check((await page.locator('.hearts span.on').count()) === 5, 'the planned mistake costs no heart');
   const g = await solveWithClicks(page);
   check(g === '3 of 3 stars', `the guided level finishes with clicks (${g})`);
+  check(/users served/i.test(await page.locator('.veil .daystats').innerText()), 'the win card shows the users served');
+  check((await page.evaluate(() => window.__pending.view.served)) > 0, 'running pods served users after Schedule');
+  check(/100%/.test(await page.locator('.veil .daystats').innerText()), 'no costly mistakes: 100% uptime');
   await page.evaluate(() => document.querySelector('.veil')?.remove());
 
   // 1-2: put db (requests 2 CPU) on node-b (1500m allocatable): refused with the real message.
@@ -56,6 +62,9 @@ const { launch, check, done, open, continueDialog, solveWithClicks, skipCoach, p
   check((await page.locator('.veil .miss').count()) === 2, 'the reset lists both misses');
   await continueDialog(page);
   check((await page.evaluate(() => window.__pending.play.refusalsUsed)) === 0, 'Try again starts the level fresh');
+  // I know the basics: no coach on the first level, and the real YAML shows first.
+  await page.evaluate(() => { localStorage.setItem('pending.difficulty', '"normal"'); window.__pending.start('1-1'); });
+  check((await page.locator('.coach').count()) === 0, 'I know the basics: the first level has no coach');
   await page.evaluate(() => localStorage.setItem('pending.difficulty', '"easy"'));
 
   // Easy shows a plain-English line; expert does not.

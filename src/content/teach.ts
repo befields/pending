@@ -220,7 +220,7 @@ export const BASICS: { title: string; body: string; show: 'pods' | 'nodes' | 'sc
   { show: 'schedule', title: 'The scheduler picks the node',
     body: 'When a new pod appears, the scheduler looks for a node with room for it and that the pod is allowed on. If no node fits, the pod waits. Its status is Pending.' },
   { show: 'you', title: 'In this game, you are the scheduler',
-    body: 'Put every pod on a node that has room for it and follows the rules. If a node can\'t take a pod, it says no, with the same message a real cluster gives. Each level has exactly one way to fit everything: it\'s a puzzle.' },
+    body: 'Put every pod on a node that has room for it and follows the rules. If a node can\'t take a pod, it says no, with the same message a real cluster gives. Each level has exactly one way to fit everything: it\'s a puzzle. Then press Schedule: users arrive, and your pods answer them. Keep the apps up when a machine is taken away for repairs or a whole zone fails, and your uptime stays at 100%.' },
 ];
 
 /** Plain words for every term the game uses. */
@@ -237,6 +237,7 @@ export const GLOSSARY: [string, string][] = [
   ['Limit', 'The most a pod may use once running. The scheduler does not count it.'],
   ['Capacity', 'Everything a node has.'],
   ['Allocatable', 'What a node offers to pods: capacity minus what it keeps for the system.'],
+  ['Uptime', 'The share of time users can reach an app. Teams promise a target, such as 99.9%. Here each wrong move costs some.'],
   ['YAML', 'The text format a pod is described in. The game shows each pod\'s YAML in the Spec drawer.'],
   ['Label', 'A name=value tag on a node, like disktype=ssd. Pods can ask for nodes by label.'],
   ['nodeSelector', 'A list of labels a node must have for the pod to go there.'],
