@@ -1,6 +1,7 @@
 // Boot, screens and navigation. Game rules live in src/game; this file only shows them.
 import './ui/style.css';
 import { LEVELS, BOOTH } from './content/levels.ts';
+import { BRIEFS } from './content/briefs.ts';
 import { BASICS, FIELD_GUIDE, GLOSSARY, GO_DEEPER, NEW_WORDS, QUESTIONS, TITLE_LEARN, WORLDS, type Question } from './content/teach.ts';
 import type { CaseLevel, Level, PuzzleLevel } from './game/level.ts';
 import type { Difficulty, Miss, Play } from './game/play.ts';
@@ -201,7 +202,7 @@ function map() {
 function guideCard(topic: string) {
   const g = FIELD_GUIDE[topic];
   if (!g) return null;
-  return h('div', {}, h('div', { class: 'kicker' }, `Field guide · ${g.title}`), h('div', { class: 'guide' }, ...g.items.map(([c, t]) => h('div', { class: 'gi' }, h('code', {}, c), h('span', {}, t)))));
+  return h('div', {}, h('div', { class: 'kicker' }, `How it looks in YAML · ${g.title}`), h('div', { class: 'guide' }, ...g.items.map(([c, t]) => h('div', { class: 'gi' }, h('code', {}, c), h('span', {}, t)))));
 }
 function intro(l: Level) {
   go('intro');
@@ -211,7 +212,10 @@ function intro(l: Level) {
   const first = l.id === `${l.world}-1` || l.world === 7;
   page(h('div', { class: 'card' },
     h('div', { class: 'kicker' }, `${l.world === 7 ? 'Finale' : `World ${l.world} · ${w.name}`} · ${l.id}${booth ? ` · booth ${booth.i + 1}/${booth.ids.length}` : ''}`),
-    h('h2', {}, l.title), h('p', {}, l.goal),
+    h('h2', {}, l.title),
+    BRIEFS[l.id] ? h('div', { class: 'brief' },
+      h('div', { class: 'kicker' }, 'The idea'), h('p', { class: 'idea' }, BRIEFS[l.id].idea),
+      h('div', { class: 'kicker' }, 'Your mission'), h('p', { class: 'mission' }, BRIEFS[l.id].mission)) : h('p', {}, l.goal),
     l.kind === 'case' ? h('p', { class: 'dim' }, 'Why Pending? One pod is stuck. Read the event and the specs, then pick the one change that gets it running.') : tl,
     first && l.world < 7 ? h('div', {}, h('div', { class: 'kicker' }, 'In this world you learn to'), h('ul', {}, ...w.learn.map((x) => h('li', {}, x)))) : null,
     first && NEW_WORDS[l.world] ? h('div', {}, h('div', { class: 'kicker' }, 'New words'), h('dl', { class: 'glossary compact' }, ...NEW_WORDS[l.world].flatMap((t) => { const d = GLOSSARY.find(([k]) => k === t); return d ? [h('dt', {}, d[0]), h('dd', {}, d[1])] : []; }))) : null,

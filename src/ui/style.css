@@ -253,3 +253,23 @@ dl.keys dd { margin: 0; color: var(--dim); }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 :root.still * { animation: none !important; transition: none !important; }
+
+/* side panel: plain readout first, the real text folded underneath */
+.drawer .dtitle { font-family: var(--mono); font-size: 1.15em; }
+.drawer .kicker { margin-bottom: 0; }
+dl.readout { display: grid; gap: 2px; margin: 8px 0 12px; }
+dl.readout dt { font-size: 0.72em; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); font-family: var(--display); font-weight: 700; margin-top: 8px; }
+dl.readout dd { margin: 0; display: flex; flex-direction: column; gap: 1px; }
+dl.readout dd b { font-family: var(--display); font-size: 1.05em; word-break: break-word; }
+dl.readout dd .mean { font-size: 0.86em; color: var(--dim); }
+details.raw { border-top: 1px solid var(--line); padding-top: 8px; }
+details.raw summary { cursor: pointer; font-family: var(--display); font-weight: 700; font-size: 0.9em; color: var(--dim); padding: 4px 0; }
+details.raw summary:hover { color: var(--text); }
+
+/* level briefing: the idea, then the mission */
+.brief { border: 1px solid var(--line2); border-left: 4px solid var(--primary); border-radius: 12px; padding: 12px 16px; margin: 10px 0 14px; background: var(--glass2); }
+.brief .idea, .idea { font-size: 1.08em; margin: 0 0 10px; }
+.brief .mission { margin: 0; font-family: var(--display); font-weight: 700; }
+/* rule tags on a pod's label in the hall */
+.bot-tag .rule { font-family: var(--mono); font-size: 0.86em; margin-top: 2px; padding: 0 5px; border-radius: 5px; background: color-mix(in srgb, var(--c, var(--accent)) 22%, transparent); }
+.bot-tag .rule.decoy { background: transparent; color: var(--dim); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--dim) 70%, transparent); }

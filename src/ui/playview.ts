@@ -10,6 +10,8 @@ import { CLI } from '../brand.ts';
 import { appCss, type Hall, type HallState } from '../render/hall.ts';
 import { sfx } from '../audio/sfx.ts';
 import { clear, h, yaml } from './dom.ts';
+import { readNode, readPod, ruleTags } from './readout.ts';
+import { BRIEFS } from '../content/briefs.ts';
 
 const BIG = 65536;
 export interface PlayHost {
@@ -121,10 +123,11 @@ export class PlayView {
     for (let i = 0; i < p.refusalsLeft + p.refusalsUsed; i++) hearts.append(h('span', { class: i < p.refusalsLeft ? 'on' : '' }, '♥'));
     const top = h('header', { class: 'hud-top' },
       h('button', { class: 'icon-btn', onclick: () => this.host.quit(), 'aria-label': 'Back to the levels' }, '‹'),
-      h('div', { class: 'lvl-title' }, h('div', {}, h('span', { class: 'lid' }, this.level.id), h('b', {}, this.level.title)), h('span', { class: 'goal' }, this.level.goal)),
+      h('div', { class: 'lvl-title' }, h('div', {}, h('span', { class: 'lid' }, this.level.id), h('b', {}, this.level.title)), h('span', { class: 'goal' }, BRIEFS[this.level.id]?.mission ?? this.level.goal)),
       this.timeline(),
       total ? h('div', { class: 'progress', 'aria-label': 'Pods placed' }, h('b', {}, `${placedNow}/${total}`), h('span', {}, 'placed')) : null,
       hearts,
+      h('button', { class: 'btn small ghost', onclick: () => this.showIdea(), title: 'The idea of this level and what to do' }, 'Idea'),
       h('button', { class: 'btn small ghost', onclick: () => this.host.glossary() }, 'Terms'),
     );
 
@@ -234,9 +237,20 @@ export class PlayView {
       onclick: () => this.clickPod(pod.name),
     },
     h('b', {}, pod.name), h('span', {}, needLine(pod)),
+    this.difficulty === 'expert' ? null : ruleTags(pod).map((t) => h('span', { class: `rule${t.decoy && this.difficulty === 'easy' ? ' decoy' : ''}`, title: t.title }, t.text)),
     pod.priority !== undefined ? h('span', { class: 'badge' }, `priority ${pod.priority}${pod.preemptionPolicy === 'Never' ? ' · Never' : ''}`) : null,
     waiting || this.play.mayWait(pod) ? h('span', { class: 'badge' }, waiting ? 'Pending (allowed)' : 'may wait') : null,
     );
+  }
+
+  /** The level's idea and mission again, any time. */
+  showIdea() {
+    const b = BRIEFS[this.level.id];
+    this.show(h('div', { class: 'kicker' }, `${this.level.id} · ${this.level.title}`),
+      h('h2', {}, 'The idea'), h('p', { class: 'idea' }, b?.idea ?? this.level.aha),
+      h('div', { class: 'kicker' }, 'Your mission'), h('p', {}, b?.mission ?? this.level.goal),
+      h('p', { class: 'dim small' }, 'Pick a pod, then a rack. A green tick means it fits; a red card explains why not. Spec and the i on a rack show the details in plain words.'),
+      h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: () => this.modal?.close() }, 'Back to the hall')));
   }
 
   private coachBubble(s: CoachStep) {
@@ -251,23 +265,41 @@ export class PlayView {
   private drawerEl() {
     const p = this.play;
     const d = this.drawer ?? (this.selected ? { kind: 'pod' as const, name: this.selected } : null);
-    const el = h('aside', { class: 'drawer', 'aria-label': 'Details' },
-      h('div', { class: 'row' }, h('b', {}, d?.kind === 'node' ? 'Node' : 'Pod spec'), h('span', { class: 'spacer' }), h('button', { class: 'icon-btn', onclick: () => { this.drawerOpen = false; this.render(); }, 'aria-label': 'Close' }, '×')));
-    if (!d) { el.append(h('p', { class: 'dim' }, 'Pick a pod to read its YAML, or press i on a node.')); return el; }
+    const close = h('button', { class: 'icon-btn', onclick: () => { this.drawerOpen = false; this.render(); }, 'aria-label': 'Close' }, '×');
+    const el = h('aside', { class: 'drawer', 'aria-label': 'Details' });
+    if (!d) { el.append(h('div', { class: 'row' }, h('b', {}, 'Details'), h('span', { class: 'spacer' }), close), h('p', { class: 'dim' }, 'Pick a pod to see what it needs, or press i on a rack to see what it has.')); return el; }
+    // Plain words first; the real text underneath, folded unless a mistake points into it.
+    const raw = (title: string, body: HTMLElement[]) => {
+      const det = h('details', { class: 'raw' }, h('summary', {}, title), ...body);
+      if (d.highlight || this.difficulty === 'expert') det.setAttribute('open', '');
+      return det;
+    };
     if (d.kind === 'pod') {
       const pod = this.findPod(d.name);
       if (!pod) return el;
-      const line = plainLine(pod, this.topics);
-      if (line) el.append(h('p', { class: 'plainline' }, line));
-      el.append(h('div', { class: 'cmd' }, `pod/${pod.name}`), yaml(podYaml(pod), d.highlight));
-      el.append(h('p', { class: 'dim small' }, 'The scheduler reads requests, never limits.'));
+      el.append(
+        h('div', { class: 'row' }, h('div', {}, h('div', { class: 'kicker' }, 'Pod'), h('b', { class: 'dtitle' }, pod.name)), h('span', { class: 'spacer' }), close),
+        h('p', { class: 'dim small' }, `A pod is one copy of an app waiting for a machine. Here is what ${pod.name} asks for:`),
+        readPod(pod),
+        raw('The real thing: its YAML', [
+          h('p', { class: 'dim small' }, 'YAML is the text file a person writes to ask the cluster for this pod. The fields above come from these lines.'),
+          h('div', { class: 'cmd' }, `pod/${pod.name}`), yaml(podYaml(pod), d.highlight)]),
+      );
     } else {
       const n = p.cluster.nodes.find((x) => x.name === d.name);
       if (!n) return el;
       const u = used(p.cluster, n.name);
-      el.append(h('div', { class: 'cmd' }, `$ ${CLI} describe node ${n.name}`), yaml(describeNode(n), d.highlight));
-      el.append(yaml(['Allocated resources:', `  cpu:     ${cpu(u.cpu)} (${Math.round((u.cpu / n.allocatable.cpu) * 100)}%)`, `  memory:  ${mem(u.memory)}${n.allocatable.memory < BIG ? ` (${Math.round((u.memory / n.allocatable.memory) * 100)}%)` : ''}`,
-        'Non-terminated Pods:', ...p.podsOn(n.name).map((x) => `  ${x.name.padEnd(18)} ${cpu(requests(x).cpu).padStart(6)}  ${mem(requests(x).memory).padStart(6)}`)].join('\n')));
+      const pods = p.podsOn(n.name);
+      el.append(
+        h('div', { class: 'row' }, h('div', {}, h('div', { class: 'kicker' }, 'Node'), h('b', { class: 'dtitle' }, n.name)), h('span', { class: 'spacer' }), close),
+        h('p', { class: 'dim small' }, `A node is one machine (a rack here). Here is what ${n.name} has:`),
+        readNode(n, u.cpu, u.memory, pods.map((x) => x.name), this.topics),
+        raw(`The real thing: ${CLI} describe node`, [
+          h('p', { class: 'dim small' }, `This is what an admin sees when they type the command below. "Allocatable" is the room for pods; "Capacity" is the whole machine.`),
+          h('div', { class: 'cmd' }, `$ ${CLI} describe node ${n.name}`), yaml(describeNode(n), d.highlight),
+          yaml(['Allocated resources:', `  cpu:     ${cpu(u.cpu)} (${Math.round((u.cpu / n.allocatable.cpu) * 100)}%)`, `  memory:  ${mem(u.memory)}${n.allocatable.memory < BIG ? ` (${Math.round((u.memory / n.allocatable.memory) * 100)}%)` : ''}`,
+            'Non-terminated Pods:', ...pods.map((x) => `  ${x.name.padEnd(18)} ${cpu(requests(x).cpu).padStart(6)}  ${mem(requests(x).memory).padStart(6)}`)].join('\n'))]),
+      );
     }
     return el;
   }
