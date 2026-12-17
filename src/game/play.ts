@@ -89,6 +89,31 @@ export class Play {
     if (this.refusalsLeft < 0) this.phase = 'rolledBack';
   }
 
+  /** Pods the player placed in this wave (they may take them back). */
+  placedThisWave(): Set<string> {
+    const before = new Set(this.waveStart.cluster.placed.map((x) => x.pod.name));
+    return new Set(this.cluster.placed.filter((x) => !before.has(x.pod.name)).map((x) => x.pod.name));
+  }
+
+  /**
+   * Takes a pod placed this wave back to the queue. Refused if another pod placed this wave only
+   * fits because of it (pod affinity or spread): move that one first.
+   */
+  unplace(podName: string): { ok: true } | { ok: false; blocker: string } {
+    if (this.phase !== 'placing' || !this.placedThisWave().has(podName)) return { ok: false, blocker: '' };
+    const x = this.cluster.placed.find((p) => p.pod.name === podName)!;
+    const rest: Cluster = { nodes: this.cluster.nodes, placed: this.cluster.placed.filter((p) => p !== x) };
+    for (const o of rest.placed) {
+      if (!this.placedThisWave().has(o.pod.name)) continue;
+      const others: Cluster = { nodes: rest.nodes, placed: rest.placed.filter((p) => p !== o) };
+      if (filterNode(o.pod, this.node(o.node), others).length) return { ok: false, blocker: o.pod.name };
+    }
+    this.undo.push(this.snap());
+    this.cluster = rest;
+    this.queue = [x.pod, ...this.queue];
+    return { ok: true };
+  }
+
   undoMove() { const s = this.undo.pop(); if (s) this.restore(s); }
   retryWave() { this.restore(this.waveStart); this.undo = []; if (this.phase !== 'rolledBack') this.phase = 'placing'; }
 

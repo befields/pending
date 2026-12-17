@@ -202,9 +202,10 @@ export const GO_DEEPER: string[] = OPEN_EDITION
     'kubernetes.io: DaemonSet',
   ]
   : [
-    'OpenShift Container Platform docs: Nodes, controlling pod placement (scheduling)',
-    'OpenShift Container Platform docs: taints and tolerations; node affinity; pod affinity',
-    'OpenShift Container Platform docs: pod priority and preemption',
-    'kubernetes.io: Assigning Pods to Nodes',
-    'kubernetes.io: Pod Topology Spread Constraints',
+    'OpenShift Container Platform 5.0 docs: Use node selectors to control pod placement; Understanding node affinity',
+    'OpenShift Container Platform 5.0 docs: Understanding taints and tolerations',
+    'OpenShift Container Platform 5.0 docs: Understanding pod affinity; Example configurations for pod topology spread constraints',
+    'OpenShift Container Platform 5.0 docs: Understanding pod priority; Understanding pod preemption',
+    'kubernetes.io: Resource Management for Pods and Containers',
+    'kubernetes.io: DaemonSet',
   ];
