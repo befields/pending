@@ -1,0 +1,16 @@
+# OWASP ZAP baseline rules: <rule id><TAB><IGNORE|WARN|FAIL><TAB><reason>
+# Response headers are set by the host (GitHub Pages or a booth web server), not by this repository,
+# and the local test server is plain Python. The game's own Content-Security-Policy is a <meta> tag in the HTML.
+10020	IGNORE	(Anti-clickjacking header: set by the host)
+10021	IGNORE	(X-Content-Type-Options: set by the host)
+10036	IGNORE	(Server version header: local Python test server only)
+10038	IGNORE	(CSP header: the game ships a CSP meta tag; headers are the host's)
+10049	IGNORE	(Cacheability: informational)
+10063	IGNORE	(Permissions-Policy header: set by the host)
+90004	IGNORE	(Cross-Origin isolation headers: set by the host)
+10094	IGNORE	(Base64 disclosure: a single-file game embeds its fonts and images as base64 data URIs)
+10109	IGNORE	(Modern web application: informational, the game is a JavaScript app by design)
+90005	IGNORE	(Sec-Fetch-Dest missing: about the scanner's own requests, informational)
+10027	IGNORE	(Suspicious comments: matches plain English words such as select, from, where and later in code comments)
+10055	IGNORE	(CSP directives: frame-ancestors only works as a host header; single-file games need inline styles, and inline scripts unless the build hashes them, as the arcade page does)
+10099	IGNORE	(Java source disclosure: false positive on minified JavaScript such as three.js)

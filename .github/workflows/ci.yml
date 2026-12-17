@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build both editions (solver, unit and learning tests first)
+        run: npm run build:both
+      - name: Check the committed files match the build
+        run: |
+          git diff --exit-code -- pending.html pending-open.html docs/solver-report.md || { echo "::error::pending.html, pending-open.html or docs/solver-report.md is out of date. Run npm run build:both and commit the result."; exit 1; }
+
+  browser:
+    name: Browser tests (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [play-a, play-b, learning, booth, offline, sizes-a, sizes-b]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build both editions
+        run: npm run build:both
+      - name: Run the group in headless Chrome (software WebGL)
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+          PENDING_VERBOSE: "1"
+          GROUP: ${{ matrix.group }}
+        run: node tests/run-all.cjs "$GROUP"
+      - name: Keep screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shots-${{ matrix.group }}
+          path: shots/
+          retention-days: 7

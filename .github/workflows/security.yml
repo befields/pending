@@ -1,0 +1,146 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # a push's run is never cancelled: the next push's range starts after it, so its commits would go unchecked
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The page OWASP ZAP scans, served from the repository root. Each repo sets its own.
+  ZAP_PAGE: pending.html
+
+jobs:
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Review new dependencies
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+          comment-summary-in-pr: on-failure
+          deny-licenses: GPL-3.0-only, GPL-3.0-or-later, AGPL-3.0-only, AGPL-3.0-or-later
+
+  attribution:
+    name: No tool attribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # This project keeps no AI tool attribution: no "Generated with ..." lines, no Co-Authored-By
+      # or Assisted-by trailers naming a tool, no robot marker. The person who sends a change is its
+      # author. Checks the commits of a pull request and its title and description, the commits of a
+      # push, and on the weekly run the whole history. Untrusted text is read from env, never inlined.
+      - name: Check commits and pull request text
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          # Tool names; the generic words (AI, LLM) count only on a trailer line. A footer counts only when the name
+          # comes right after "generated with/by/using", so ordinary text that mentions AI doesn't.
+          # Whole words only, and Devin and Jules only as their bot identities, so a person named Devin or Jules passes.
+          names='claude|anthropic|copilot|chatgpt|openai|gpt-?[0-9][a-z0-9.]*|gemini|cursor|aider|codeium|windsurf|devin[- ]?ai|codex|tabnine|codewhisperer|amazon q|google-labs-jules'
+          pat="(^[[:space:]]*(co-authored-by|assisted-by|generated-by|signed-off-by)[[:space:]]*:.*\b($names|ai|llm)\b)|(generated (with|by|using) \[?($names)\b)|(🤖)|(claude\.(com|ai)/)|(noreply@anthropic\.com)"
+          case "$EVENT" in
+            pull_request) range="$BASE..$HEAD" ;;
+            push) if [ -n "$BEFORE" ] && ! [[ "$BEFORE" =~ ^0+$ ]]; then range="$BEFORE..$AFTER"; else range="$AFTER^!"; fi ;;  # a new branch: only the pushed commit
+            *) range=HEAD ;;
+          esac
+          fail=0
+          # its own assignment, so a failing git (an unknown commit) stops the step instead of passing with no commits
+          commits=$(git rev-list "$range")
+          for c in $commits; do
+            if hits=$(git log -1 --format=%B "$c" | grep -inE "$pat"); then
+              echo "::error::commit $(git log -1 --format='%h %s' "$c") carries tool attribution:"; echo "$hits"; fail=1
+            fi
+          done
+          # Dependabot descriptions quote upstream release notes, which aren't ours to change.
+          if [ "$EVENT" = pull_request ] && [ "$PR_AUTHOR" != "dependabot[bot]" ]; then
+            if hits=$(printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" | grep -inE "$pat"); then
+              echo "::error::the pull request title or description carries tool attribution:"; echo "$hits"; fail=1
+            fi
+          fi
+          if [ $fail = 1 ]; then echo "Remove those lines (reword the commits, edit the description) and push again."; exit 1; fi
+          echo "No tool attribution in $(git rev-list --count "$range") commit(s)$([ "$EVENT" = pull_request ] && echo ' or the pull request text')."
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan every commit for secrets
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: true
+
+  zap-baseline:
+    name: OWASP ZAP baseline
+    # Not on pull requests: the scan pulls the latest ZAP release, so a new ZAP rule could fail
+    # unrelated pull requests. Runs on every push to main, weekly and on demand instead.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Serve only the game page, as a host would. Serving the checkout itself would let the
+      # spider crawl .git/ and the tests, which no real host publishes.
+      - name: Serve the game
+        run: |
+          mkdir -p /tmp/site/"$(dirname "$ZAP_PAGE")" && cp "$ZAP_PAGE" /tmp/site/"$ZAP_PAGE"
+          python3 -m http.server 8080 --bind 127.0.0.1 --directory /tmp/site >/tmp/http.log 2>&1 &
+          for i in $(seq 1 20); do curl -sf "http://127.0.0.1:8080/$ZAP_PAGE" >/dev/null && exit 0; sleep 1; done
+          echo "The page did not come up"; cat /tmp/http.log; exit 1
+      - name: Run the ZAP baseline scan
+        uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
+        with:
+          target: http://127.0.0.1:8080/${{ env.ZAP_PAGE }}
+          rules_file_name: .zap/rules.tsv
+          cmd_options: -a -j
+          fail_action: true
+          allow_issue_writing: false
+          artifact_name: zap-baseline-report
