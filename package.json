@@ -1,0 +1,31 @@
+{
+  "name": "pending",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pending: a logic puzzle about where Kubernetes puts your pods, in one offline HTML file",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "validate": "node tools/validate.ts",
+    "unit": "node tests/unit.ts && node tests/learning-bots.ts",
+    "build": "npm run validate && npm run unit && tsc --noEmit && vite build && node tools/postbuild.mjs",
+    "build:open": "tsc --noEmit && vite build --mode open && node tools/postbuild.mjs --open",
+    "build:both": "npm run build && npm run build:open",
+    "test": "node tests/run-all.cjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/three": "0.187.0",
+    "playwright-core": "1.66.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.3",
+    "vite-plugin-singlefile": "2.3.4"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

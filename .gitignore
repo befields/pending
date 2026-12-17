@@ -1,0 +1,7 @@
+node_modules
+dist
+shots/
+
+# Agent tools: keep only the shared project settings; personal and local files stay out
+.claude/*
+!.claude/settings.json
