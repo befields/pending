@@ -1,7 +1,7 @@
 // Boot, screens and navigation. Game rules live in src/game; this file only shows them.
 import './ui/style.css';
 import { LEVELS, BOOTH } from './content/levels.ts';
-import { FIELD_GUIDE, GO_DEEPER, QUESTIONS, TITLE_LEARN, WORLDS, type Question } from './content/teach.ts';
+import { BASICS, FIELD_GUIDE, GLOSSARY, GO_DEEPER, NEW_WORDS, QUESTIONS, TITLE_LEARN, WORLDS, type Question } from './content/teach.ts';
 import type { CaseLevel, Level, PuzzleLevel } from './game/level.ts';
 import type { Difficulty, Miss, Play } from './game/play.ts';
 import { caseResults } from './game/cases.ts';
@@ -9,7 +9,7 @@ import { failedScheduling, type Cluster } from './game/model.ts';
 import { describeNode, podYaml } from './game/yaml.ts';
 import { cpu, mem } from './game/explain.ts';
 import { CLI, OPEN_EDITION, PLATFORM } from './brand.ts';
-import { Board } from './render/board.ts';
+import { Hall, appCss, type HallState } from './render/hall.ts';
 import { store, run } from './store.ts';
 import { sfx } from './audio/sfx.ts';
 import { createLogo } from './ui/logo.ts';
@@ -20,13 +20,13 @@ const ui = $('#ui')!;
 const canvas = $<HTMLCanvasElement>('#stage')!;
 const root = document.documentElement;
 const reduce = matchMedia('(prefers-reduced-motion: reduce)');
-let board: Board | null = null;
-try { board = new Board(canvas); } catch { canvas.style.display = 'none'; }
-// A board stand-in when WebGL is unavailable: the DOM cards carry the whole game.
-const nullBoard = { layout() {}, setBlocks() {}, flash() {}, dimZone() {}, showGhost() {}, startDemo() {}, resize() {}, setTheme() {}, frames: 0, motion: false, paused: true } as unknown as Board;
-const B = () => board ?? nullBoard;
+let hall: Hall | null = null;
+try { hall = new Hall(canvas); } catch { canvas.style.display = 'none'; document.documentElement.classList.add('no3d'); }
+// A stand-in when WebGL is unavailable: the labels then sit in plain rows and carry the whole game.
+const nullHall = { setState() {}, select() {}, showGhost() {}, flash() {}, bounce() {}, dimZone() {}, resize() {}, setTheme() {}, setOverlay() {}, setInsets() {}, anchor: () => null, frames: 0, motion: false, sway: false, paused: true, onPick: null, onHover: null } as unknown as Hall;
+const B = () => hall ?? nullHall;
 
-type Screen = 'title' | 'map' | 'intro' | 'play' | 'case' | 'check' | 'review' | 'how' | 'options' | 'learned';
+type Screen = 'basics' | 'title' | 'map' | 'intro' | 'play' | 'case' | 'check' | 'review' | 'how' | 'options' | 'learned';
 let screen: Screen = 'title';
 let view: PlayView | null = null;
 let booth: { ids: string[]; i: number } | null = null;
@@ -46,19 +46,39 @@ applyTheme(); applyMotion();
 reduce.addEventListener('change', applyMotion);
 
 // ------------------------------------------------------------------ the 3D stage
-let stageEl: HTMLElement | null = null;
-function placeStage(el: HTMLElement | null, full = false) {
-  stageEl = el;
+function placeStage(on: boolean) {
   const b = B();
-  if (!el && !full) { canvas.style.display = 'none'; b.paused = true; return; }
-  if (!board) return;
+  if (!on || !hall) { canvas.style.display = 'none'; b.paused = true; return; }
   canvas.style.display = 'block'; b.paused = false;
-  const r = el ? el.getBoundingClientRect() : { left: 0, top: innerHeight * (innerWidth < 700 ? 0.84 : 0.62), width: innerWidth, height: innerHeight * (innerWidth < 700 ? 0.16 : 0.38) };
-  Object.assign(canvas.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
-  b.resize(r.width, r.height);
+  Object.assign(canvas.style, { left: '0', top: '0', width: '100vw', height: '100vh' });
+  b.resize(innerWidth, innerHeight);
 }
-ui.addEventListener('scroll', () => { if (view) view.syncBoard(false); else if (stageEl) placeStage(stageEl); }, { passive: true });
-addEventListener('resize', () => { if (screen === 'title') { placeStage(null, true); B().startDemo(); } });
+addEventListener('resize', () => { if (canvas.style.display === 'block') B().resize(innerWidth, innerHeight); });
+
+// Demo clusters for the title and the intro: made-up pods hopping onto racks.
+let demoTimer = 0;
+const dbot = (name: string, app: string, cpu: number) => ({ name, app, cpu, mem: 256, daemon: false });
+const DEMO_RACKS = [
+  { name: 'node-1', zone: 'zone-a', cpu: 2000, cap: 2000, mem: 65536, tainted: false, cordoned: false },
+  { name: 'node-2', zone: 'zone-a', cpu: 1500, cap: 1500, mem: 65536, tainted: false, cordoned: false },
+  { name: 'node-3', zone: 'zone-b', cpu: 2000, cap: 2000, mem: 65536, tainted: true, cordoned: false },
+  { name: 'node-4', zone: 'zone-b', cpu: 1000, cap: 1000, mem: 65536, tainted: false, cordoned: false },
+];
+function demoLoop() {
+  clearTimeout(demoTimer);
+  const pods = [dbot('web-1', 'web', 500), dbot('api', 'api', 1000), dbot('db', 'db', 750), dbot('web-2', 'web', 500), dbot('cache', 'cache', 500), dbot('queue', 'queue', 250), dbot('cron', 'cron', 500)];
+  const state: HallState = { racks: DEMO_RACKS, placed: Object.fromEntries(DEMO_RACKS.map((r) => [r.name, []])), waiting: [...pods] };
+  B().setState(structuredClone(state), false);
+  const step = () => {
+    const pod = state.waiting.shift();
+    if (!pod) { demoTimer = window.setTimeout(demoLoop, 2600); return; }
+    const free = DEMO_RACKS.filter((r) => !r.tainted && r.cpu - state.placed[r.name].reduce((a, b) => a + b.cpu, 0) >= pod.cpu);
+    if (free.length) state.placed[free[(pod.name.length + state.waiting.length) % free.length].name].push(pod);
+    B().setState(structuredClone(state));
+    demoTimer = window.setTimeout(step, B().motion ? 1100 : 2500);
+  };
+  demoTimer = window.setTimeout(step, 1200);
+}
 
 // ------------------------------------------------------------------ helpers
 const byId = (id: string) => LEVELS.find((l) => l.id === id)!;
@@ -71,7 +91,8 @@ function go(s: Screen) {
   screen = s;
   clear(ui);
   ui.scrollTop = 0;
-  if (s !== 'title' && s !== 'play') placeStage(null);
+  clearTimeout(demoTimer);
+  if (s !== 'title' && s !== 'play' && s !== 'basics') placeStage(false);
 }
 function page(...kids: (Node | string | null | false)[]) { const p = h('main', { class: 'page' }, ...kids); ui.append(p); return p; }
 const back = (to: () => void, label = 'Back') => h('button', { class: 'btn', onclick: to }, label);
@@ -92,10 +113,10 @@ function title() {
   page(
     logo,
     h('h1', {}, 'Pending', h('span', { class: 'dots', 'aria-hidden': 'true' }, '...')),
-    h('p', { class: 'sub' }, `A logic puzzle about where ${PLATFORM} puts your pods`),
+    h('p', { class: 'sub' }, `You are the ${PLATFORM} scheduler. Put every pod on a machine that has room for it.`),
     h('div', { class: 'card learn' }, h('div', { class: 'kicker' }, "What you'll learn"), h('ul', {}, ...TITLE_LEARN.map((l) => h('li', {}, l)))),
     h('div', { class: 'row', style: 'justify-content:center' },
-      h('button', { class: 'btn primary big', onclick: () => { const n = nextLevel(); if (n && !store.solved('1-1')) intro(n); else map(); } }, store.solved('1-1') ? 'Continue' : 'Play'),
+      h('button', { class: 'btn primary big', onclick: () => { if (!store.seenGuide('basics')) return basics(0); const n = nextLevel(); if (n && !store.solved('1-1')) intro(n); else map(); } }, store.solved('1-1') ? 'Continue' : 'Start here'),
       h('button', { class: 'btn big', onclick: () => startBooth() }, 'Booth run · 4 puzzles'),
     ),
     h('div', { class: 'row', style: 'justify-content:center' }, diffSeg(),
@@ -103,8 +124,56 @@ function title() {
       h('button', { class: 'btn', onclick: options }, 'Options'), h('button', { class: 'btn', onclick: learned }, 'What I learned')),
     h('p', { class: 'foot' }, 'Runs offline in this one file. Progress stays in this browser.'),
   ).classList.add('title');
-  placeStage(null, true);
-  B().startDemo();
+  placeStage(true);
+  B().setInsets(0, 0, 0);
+  demoLoop();
+}
+
+// ------------------------------------------------------------------ the basics, for someone brand new
+function basics(i: number) {
+  go('basics');
+  placeStage(true);
+  const b = BASICS[i];
+  const racks = DEMO_RACKS.slice(0, 3).map((r) => ({ ...r, tainted: false, zone: 'zone-a' }));
+  const pods = [dbot('web', 'web', 1000), dbot('api', 'api', 1500), dbot('db', 'db', 2500)];
+  const empty = Object.fromEntries(racks.map((r) => [r.name, [] as ReturnType<typeof dbot>[]]));
+  const ov = h('div', { class: 'hall-overlay' });
+  const tagsFor = (st: HallState) => {
+    clear(ov);
+    for (const r of st.racks) { const usedCpu = st.placed[r.name].reduce((a, x) => a + x.cpu, 0); ov.append(h('div', { class: 'rack-tag', 'data-anchor': `node:${r.name}` }, h('span', { class: 'nm' }, r.name), h('span', { class: 'free' }, h('b', {}, `${(r.cpu - usedCpu) / 1000} CPU`), ' free'))); }
+    for (const pd of st.waiting) ov.append(h('div', { class: `bot-tag${b.show !== 'pods' && pd.name === 'db' ? ' pendingtag' : ''}`, 'data-anchor': `pod:${pd.name}`, 'data-align': 'top', style: `--c:${appCss(pd.app)}` }, h('b', {}, pd.name), h('span', {}, `${pd.cpu / 1000} CPU`), b.show !== 'pods' && pd.name === 'db' ? h('span', { class: 'badge' }, 'Pending: no node has 2.5 CPU free') : null));
+    for (const list of Object.values(st.placed)) for (const pd of list) ov.append(h('div', { class: 'chip-tag', 'data-anchor': `chip:${pd.name}` }, pd.name));
+  };
+  let st: HallState;
+  if (b.show === 'pods') st = { racks: [], placed: {}, waiting: pods };
+  else if (b.show === 'nodes') st = { racks, placed: empty, waiting: [] };
+  else st = { racks, placed: { ...empty, 'node-1': [pods[0]], 'node-2': [pods[1]] }, waiting: [pods[2]] };
+  if (b.show === 'schedule') {
+    B().setState({ racks, placed: empty, waiting: pods }, false);
+    tagsFor({ racks, placed: empty, waiting: pods });
+    demoTimer = window.setTimeout(() => { B().setState(st); tagsFor(st); }, 900);
+  } else { B().setState(st, false); tagsFor(st); }
+  B().setOverlay(ov);
+  const last = i === BASICS.length - 1;
+  const card = h('div', { class: 'card basics', role: 'dialog', 'aria-label': 'The basics' },
+    h('div', { class: 'kicker' }, `The basics · ${i + 1} of ${BASICS.length}`),
+    h('h2', {}, b.title), h('p', {}, b.body),
+    h('div', { class: 'dots' }, ...BASICS.map((_, k) => h('span', { class: k === i ? 'on' : '' }))),
+    h('div', { class: 'row' },
+      i > 0 ? h('button', { class: 'btn ghost', onclick: () => basics(i - 1) }, 'Back') : h('button', { class: 'btn ghost', onclick: title }, 'Title'),
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'btn ghost', onclick: glossary }, 'All terms'),
+      h('button', { class: 'btn primary big', onclick: () => { if (last) { store.markGuide('basics'); intro(LEVELS[0]); } else basics(i + 1); } }, last ? 'Try the first level' : 'Next'),
+    ));
+  ui.append(h('div', { class: 'basics-wrap' }, ov, card));
+  B().setInsets(16, 0, innerHeight - card.getBoundingClientRect().top + 16);
+  (card.querySelector('.btn.primary') as HTMLElement).focus();
+}
+
+function glossary() {
+  const list = h('dl', { class: 'glossary' }, ...GLOSSARY.flatMap(([t, d]) => [h('dt', {}, t), h('dd', {}, d)]));
+  const m = show(h('div', { class: 'kicker' }, 'Terms'), h('h2', {}, 'Words you will meet'), list,
+    h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: () => m.close() }, 'Close')));
 }
 
 // ------------------------------------------------------------------ map
@@ -145,7 +214,8 @@ function intro(l: Level) {
     h('h2', {}, l.title), h('p', {}, l.goal),
     l.kind === 'case' ? h('p', { class: 'dim' }, 'Why Pending? One pod is stuck. Read the event and the specs, then pick the one change that gets it running.') : tl,
     first && l.world < 7 ? h('div', {}, h('div', { class: 'kicker' }, 'In this world you learn to'), h('ul', {}, ...w.learn.map((x) => h('li', {}, x)))) : null,
-    ...newTopics.map(guideCard),
+    first && NEW_WORDS[l.world] ? h('div', {}, h('div', { class: 'kicker' }, 'New words'), h('dl', { class: 'glossary compact' }, ...NEW_WORDS[l.world].flatMap((t) => { const d = GLOSSARY.find(([k]) => k === t); return d ? [h('dt', {}, d[0]), h('dd', {}, d[1])] : []; }))) : null,
+    ...(l.kind === 'puzzle' && l.guided ? [] : newTopics.map(guideCard)),
     h('div', { class: 'row' }, back(booth ? title : map, booth ? 'Quit' : 'Levels'), h('span', { class: 'spacer' }),
       h('button', { class: 'btn primary big', onclick: () => { newTopics.forEach((t) => store.markGuide(t)); start(l); } }, 'Start')),
   ));
@@ -161,7 +231,7 @@ function start(l: Level) {
   go('play');
   if (!run.levels.includes(l.id)) run.levels.push(l.id);
   view = new PlayView({
-    board: B(), placeStage: (el) => placeStage(el), dark: () => store.theme === 'dark', quit: () => (booth ? title() : map()),
+    hall: B(), placeStage, glossary, quit: () => (booth ? title() : map()),
     won: (p) => won(l, p), failed: (p) => failed(l, p),
   }, l, store.difficulty, ui);
 }
@@ -356,7 +426,7 @@ function learned() {
 addEventListener('keydown', (e) => {
   const t = e.target as HTMLElement;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
-  if (e.key === 'l' || e.key === 'L') { store.theme = store.theme === 'dark' ? 'light' : 'dark'; applyTheme(); if (screen === 'title') title(); else view?.syncBoard(false); return; }
+  if (e.key === 'l' || e.key === 'L') { store.theme = store.theme === 'dark' ? 'light' : 'dark'; applyTheme(); if (screen === 'title') title(); else if (screen === 'basics') basics(0); return; }
   if (e.key === 'm' || e.key === 'M') { store.motion = !store.motion; applyMotion(); return; }
   if (view && !document.querySelector('.veil') && view.key(e)) { e.preventDefault(); return; }
   if (e.key === 'Escape') {
@@ -372,8 +442,9 @@ window.__pending = {
   get screen() { return screen; },
   get play() { return view?.play ?? null; },
   get view() { return view; },
-  frames: () => board?.frames ?? 0,
-  webgl: () => !!board,
+  frames: () => hall?.frames ?? 0,
+  webgl: () => !!hall,
+  basics: () => basics(0),
   start: (id: string) => { booth = null; start(byId(id)); },
   intro: (id: string) => intro(byId(id)),
   booth: startBooth,

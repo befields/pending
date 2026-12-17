@@ -209,3 +209,59 @@ export const GO_DEEPER: string[] = OPEN_EDITION
     'kubernetes.io: Resource Management for Pods and Containers',
     'kubernetes.io: DaemonSet',
   ];
+
+// ---------------------------------------------------------------- for someone brand new
+/** The intro, before level 1: four short steps, each shown over the live server hall. */
+export const BASICS: { title: string; body: string; show: 'pods' | 'nodes' | 'schedule' | 'you' }[] = [
+  { show: 'pods', title: 'Apps run in pods',
+    body: `${PLATFORM} runs apps for you. Each piece of an app (a website, a database) runs in a container, and containers run inside a pod. Here, every pod is a little bot.` },
+  { show: 'nodes', title: 'Pods run on nodes',
+    body: 'A node is a machine in the cluster. It has a fixed amount of CPU (processing power) and memory. Each lit slot on a rack is a quarter of a CPU that is still free.' },
+  { show: 'schedule', title: 'The scheduler picks the node',
+    body: 'When a new pod appears, the scheduler looks for a node with room for it and that the pod is allowed on. If no node fits, the pod waits. Its status is Pending.' },
+  { show: 'you', title: 'In this game, you are the scheduler',
+    body: 'Put every pod on a node that has room for it and follows the rules. If a node can\'t take a pod, it says no, with the same message a real cluster gives. Each level has exactly one way to fit everything: it\'s a puzzle.' },
+];
+
+/** Plain words for every term the game uses. */
+export const GLOSSARY: [string, string][] = [
+  ['Cluster', `A group of machines that ${PLATFORM} runs as one.`],
+  ['Node', 'One machine in the cluster. Pods run on nodes.'],
+  ['Container', 'A packaged program with everything it needs to run.'],
+  ['Pod', `The smallest thing ${PLATFORM} runs: one or more containers that live on one node.`],
+  ['Scheduler', 'The part of the cluster that picks a node for each new pod.'],
+  ['Pending', 'A pod that no node has taken yet. It waits until one can.'],
+  ['CPU', 'Processing power. 1 CPU = 1000m ("millicores"); 500m is half a CPU.'],
+  ['Memory', 'Working memory (RAM), in Mi and Gi. 1Gi = 1024Mi.'],
+  ['Request', 'How much CPU and memory a pod asks to have reserved. This is what the scheduler counts.'],
+  ['Limit', 'The most a pod may use once running. The scheduler does not count it.'],
+  ['Capacity', 'Everything a node has.'],
+  ['Allocatable', 'What a node offers to pods: capacity minus what it keeps for the system.'],
+  ['YAML', 'The text format a pod is described in. The game shows each pod\'s YAML in the Spec drawer.'],
+  ['Label', 'A name=value tag on a node, like disktype=ssd. Pods can ask for nodes by label.'],
+  ['nodeSelector', 'A list of labels a node must have for the pod to go there.'],
+  ['Node affinity', 'A more flexible way to ask for nodes by label: In, NotIn, Exists; required or just preferred.'],
+  ['Taint', 'A "keep out" mark on a node. Pods stay away unless they tolerate it.'],
+  ['Toleration', 'A pod\'s permission to go on a node with a matching taint. It allows; it doesn\'t pull the pod there.'],
+  ['Cordon', 'Mark a node so no new pods go there. Pods already on it keep running.'],
+  ['Drain', 'Cordon a node and move its pods off, for example before maintenance.'],
+  ['Zone', 'A group of nodes that can fail together, like one data center.'],
+  ['Anti-affinity', 'A rule that keeps matching pods apart: not on the same node, or not in the same zone.'],
+  ['Topology spread', 'A rule that spreads copies of an app evenly over zones or nodes (maxSkew = the most uneven it may get).'],
+  ['Pod affinity', 'A rule that puts a pod next to another app\'s pod.'],
+  ['Replica', 'One of several identical copies of a pod, like web-1, web-2.'],
+  ['DaemonSet', 'Runs one copy of a pod on every node it is allowed on, like a log or monitoring agent.'],
+  ['Priority', 'How important a pod is. Higher priority goes first.'],
+  ['Preemption', 'When a high-priority pod can\'t fit, the scheduler may evict lower-priority pods to make room.'],
+  ['Event', `A message the cluster records about a pod, like FailedScheduling. You read them with ${OPEN_EDITION ? 'kubectl' : 'oc'} describe pod.`],
+];
+
+/** The new words for each world, shown on its first level card. */
+export const NEW_WORDS: Record<number, string[]> = {
+  1: ['Pod', 'Node', 'Scheduler', 'Pending', 'CPU', 'Memory', 'Request', 'Limit', 'Allocatable'],
+  2: ['Label', 'nodeSelector', 'Node affinity'],
+  3: ['Taint', 'Toleration', 'Cordon', 'Drain'],
+  4: ['Replica', 'Zone', 'Anti-affinity', 'Topology spread', 'Pod affinity'],
+  5: ['DaemonSet'],
+  6: ['Priority', 'Preemption'],
+};

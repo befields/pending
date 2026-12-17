@@ -1,5 +1,5 @@
-// The puzzle screen: queue on the left, nodes (3D towers over DOM cards) in the middle, the
-// inspector on the right. Click a pod, then a node. Every rule check is the engine's (Play).
+// The puzzle screen: the 3D server hall fills the screen; a slim HUD sits on top, labels ride on
+// the racks and bots, and the pod spec lives in a drawer. Every rule check is the engine's (Play).
 import { Play, type Difficulty, type Miss, type ScheduleResult } from '../game/play.ts';
 import { type NodeSpec, type PodSpec, legalNodes, requests, used } from '../game/model.ts';
 import type { GameEvent, PuzzleLevel } from '../game/level.ts';
@@ -7,26 +7,24 @@ import { cpu, mem } from '../game/explain.ts';
 import { describeNode, plainLine, podYaml } from '../game/yaml.ts';
 import { WORLDS } from '../content/teach.ts';
 import { CLI } from '../brand.ts';
-import { appColor, type Board } from '../render/board.ts';
+import { appCss, type Hall, type HallState } from '../render/hall.ts';
 import { sfx } from '../audio/sfx.ts';
-import { $, clear, h, yaml } from './dom.ts';
+import { clear, h, yaml } from './dom.ts';
 
 const BIG = 65536;
 export interface PlayHost {
-  board: Board;
-  placeStage(sky: HTMLElement | null): void;
+  hall: Hall;
+  placeStage(on: boolean): void;
   won(play: Play): void;
   failed(play: Play): void;
   quit(): void;
-  dark(): boolean;
+  glossary(): void;
 }
 
-const css = (app: string) => `#${appColor(app, true).getHexString()}`;
-const reqLine = (p: PodSpec) => {
+const cpuWords = (m: number) => `${m / 1000} CPU`;
+const needLine = (p: PodSpec) => {
   const r = requests(p);
-  const lim = p.resources.limits;
-  const onlyLim = !p.resources.requests && lim;
-  return `${onlyLim ? 'limits' : 'req'} ${cpu(r.cpu)} cpu · ${mem(r.memory)}${lim && !onlyLim ? `  (limits ${lim.cpu !== undefined ? cpu(lim.cpu) : '–'}${lim.memory !== undefined ? ' · ' + mem(lim.memory) : ''})` : ''}`;
+  return `${cpuWords(r.cpu)}${r.memory ? ` · ${mem(r.memory)}` : ''}`;
 };
 export function eventLine(type: 'Warning' | 'Normal', reason: string, obj: string, msg: string) {
   return h('div', { class: `event${type === 'Normal' ? ' normal' : ''}` }, h('span', { class: 'k' }, `${type}  ${reason}  ${obj}\n`), msg);
@@ -40,175 +38,238 @@ export function overlay(...kids: (Node | string | null | false)[]): { veil: HTML
   return { veil, close: () => { veil.remove(); prev?.focus?.(); } };
 }
 
+/** The guided first level: one step at a time, each tied to a thing on screen. */
+interface CoachStep { target: string; text: string; next?: boolean; expect?: 'select' | 'refuse' | 'place' | 'allPlaced' | 'schedule'; pod?: string; node?: string }
+function coachSteps(l: PuzzleLevel): CoachStep[] {
+  const [big, ...small] = l.waves[0];
+  const bigCpu = requests(big).cpu;
+  const roomy = l.nodes.find((n) => n.allocatable.cpu >= bigCpu)!, tight = l.nodes.find((n) => n.allocatable.cpu < bigCpu)!;
+  return [
+    { target: `pod:${big.name}`, next: true, text: `This little bot is a pod: a program waiting for a machine to run on. Its tag says what it needs. ${big.name} needs ${cpuWords(bigCpu)}.` },
+    { target: `node:${tight.name}`, next: true, text: `These racks are nodes: the machines. Each lit slot is a quarter of a CPU that is still free, so 4 slots make 1 CPU. ${tight.name} has ${cpuWords(tight.allocatable.cpu)} free.` },
+    { target: `pod:${big.name}`, expect: 'select', pod: big.name, text: `Click ${big.name} to pick it up.` },
+    { target: `node:${tight.name}`, expect: 'refuse', pod: big.name, node: tight.name, text: `Let's see what happens on a node that is too small. Click ${tight.name}.` },
+    { target: `node:${roomy.name}`, expect: 'place', pod: big.name, node: roomy.name, text: `${tight.name} said no: it has ${cpuWords(tight.allocatable.cpu)} free and ${big.name} needs ${cpuWords(bigCpu)}. That one was free; later each mistake costs a heart. Now put ${big.name} on ${roomy.name}.` },
+    { target: `node:${roomy.name}`, expect: 'allPlaced', text: `${big.name} is running on ${roomy.name}, and ${roomy.name} is full. Now place ${small.map((p) => p.name).join(' and ')} yourself, on nodes with room.` },
+    { target: 'schedule', expect: 'schedule', text: 'Every pod has a node. Press Schedule to start them and finish the level.' },
+  ];
+}
+
 export class PlayView {
   play: Play;
   root: HTMLElement;
   selected: string | null = null;
-  inspect: { kind: 'pod' | 'node'; name: string; highlight?: string } | null = null;
+  drawer: { kind: 'pod' | 'node'; name: string; highlight?: string } | null = null;
+  drawerOpen = false;
   victims = new Set<string>();
   hintNode: string | null = null;
-  private toastEl: HTMLElement | null = null;
+  private refusalEl: HTMLElement | null = null;
   private modal: { close: () => void } | null = null;
   private msg = '';
+  private msgKind: '' | 'ok' | 'warn' = '';
   private topics: Set<string>;
-  private ro: ResizeObserver;
-
   private host: PlayHost;
   private level: PuzzleLevel;
   private difficulty: Difficulty;
+  private coach: CoachStep[] = [];
+  private coachAt = 0;
+  private okTimer = 0;
 
   constructor(host: PlayHost, level: PuzzleLevel, difficulty: Difficulty, root: HTMLElement) {
     this.host = host; this.level = level; this.difficulty = difficulty;
     this.root = root;
     this.play = new Play(level, difficulty);
     this.topics = new Set(WORLDS.filter((w) => w.n <= level.world).flatMap((w) => w.topics));
-    this.msg = level.guided ? 'The first pod is selected. Click a node with room for it.' : '';
-    this.selected = this.play.queue[0]?.name ?? null;
-    this.ro = new ResizeObserver(() => this.syncBoard(false));
+    if (level.guided) this.coach = coachSteps(level);
+    else this.selected = this.play.queue[0]?.name ?? null;
+    this.drawerOpen = !level.guided && level.world > 1 && innerWidth > 1100;
+    host.hall.onPick = (p) => { if (this.modal) return; if (p.kind === 'pod') this.clickPod(p.name); else if (p.kind === 'chip') this.clickChip(p.name); else this.clickNode(p.name); };
+    host.hall.onHover = (node) => { const s = this.selected && this.play.pod(this.selected); host.hall.showGhost(s ? node : null, s ? requests(s).cpu : 0); };
+    host.placeStage(true);
+    host.hall.sway = false;
+    this.syncHall(false);
     this.render();
   }
 
-  destroy() { this.ro.disconnect(); this.toastEl?.remove(); this.modal?.close(); this.host.placeStage(null); }
+  destroy() { this.refusalEl?.remove(); this.modal?.close(); clearTimeout(this.okTimer); this.host.hall.onPick = null; this.host.hall.onHover = null; this.host.hall.setOverlay(null); this.host.hall.sway = true; this.host.placeStage(false); }
+
+  private get coachStep(): CoachStep | null { return this.coach[this.coachAt] ?? null; }
+  get coaching() { return !!this.coachStep; }
+  private coachNext() { this.coachAt++; this.render(); }
+
+  // ------------------------------------------------------------------ hall
+  private hallState(): HallState {
+    const p = this.play;
+    const bot = (pod: PodSpec) => ({ name: pod.name, app: pod.app, cpu: requests(pod).cpu, mem: requests(pod).memory, daemon: !!pod.daemonSet });
+    const placed: HallState['placed'] = {};
+    for (const n of p.cluster.nodes) placed[n.name] = p.podsOn(n.name).map(bot);
+    const waiting = [...(p.pendingPreempt ? [p.pendingPreempt.pod] : []), ...p.queue, ...p.waiting].map(bot);
+    return {
+      racks: p.cluster.nodes.map((n) => ({ name: n.name, zone: n.zone, cpu: n.allocatable.cpu, cap: n.capacity.cpu, mem: n.allocatable.memory, tainted: (n.taints ?? []).some((t) => t.effect !== 'PreferNoSchedule'), cordoned: !!n.unschedulable })),
+      placed, waiting,
+    };
+  }
+  syncHall(animate = true) { this.host.hall.setState(this.hallState(), animate); this.host.hall.select(this.selected); }
 
   // ------------------------------------------------------------------ rendering
   render() {
     const p = this.play;
     clear(this.root);
-    const top = h('header', { class: 'top' },
-      h('span', { class: 'lid' }, this.level.id), h('b', {}, this.level.title),
-      h('span', { class: 'goal' }, this.level.goal),
+    const placedNow = p.placedThisWave().size;
+    const total = placedNow + p.queue.length;
+    const hearts = h('div', { class: 'hearts', title: 'Mistakes you can still make before the level resets', 'aria-label': `${p.refusalsLeft} mistakes left` });
+    for (let i = 0; i < p.refusalsLeft + p.refusalsUsed; i++) hearts.append(h('span', { class: i < p.refusalsLeft ? 'on' : '' }, '♥'));
+    const top = h('header', { class: 'hud-top' },
+      h('button', { class: 'icon-btn', onclick: () => this.host.quit(), 'aria-label': 'Back to the levels' }, '‹'),
+      h('div', { class: 'lvl-title' }, h('div', {}, h('span', { class: 'lid' }, this.level.id), h('b', {}, this.level.title)), h('span', { class: 'goal' }, this.level.goal)),
       this.timeline(),
-      this.chances(),
-      h('button', { class: 'btn small', onclick: () => this.host.quit(), 'aria-label': 'Back to the map' }, 'Map'),
+      total ? h('div', { class: 'progress', 'aria-label': 'Pods placed' }, h('b', {}, `${placedNow}/${total}`), h('span', {}, 'placed')) : null,
+      hearts,
+      h('button', { class: 'btn small ghost', onclick: () => this.host.glossary() }, 'Terms'),
     );
-    const queue = h('aside', { class: 'queue', 'aria-label': 'Queue' }, h('h3', {}, p.phase.startsWith('preempt') ? 'Arriving' : `Queue · wave ${p.wave + 1}/${this.level.waves.length}`));
-    if (p.phase.startsWith('preempt') && p.pendingPreempt) queue.append(this.podCard(p.pendingPreempt.pod, true));
-    for (const pod of p.queue) queue.append(this.podCard(pod));
-    if (p.queue.length === 0 && !p.phase.startsWith('preempt')) queue.append(h('p', { class: 'dim' }, 'Queue empty. Press Schedule.'));
-    if (p.waiting.length) { queue.append(h('h3', {}, 'Waiting (Pending)')); for (const w of p.waiting) queue.append(this.podCard(w, false, true)); }
 
-    const sky = h('div', { class: 'sky', 'aria-hidden': 'true' });
-    const nodes = h('div', { class: 'nodes', role: 'list', 'aria-label': 'Nodes' });
-    p.cluster.nodes.forEach((n, i) => nodes.append(this.nodeCard(n, i)));
-    nodes.addEventListener('scroll', () => this.syncBoard(false), { passive: true });
-    const board = h('section', { class: 'board' }, sky, nodes);
+    // Labels that ride on the 3D scene.
+    const ov = h('div', { class: 'hall-overlay' });
+    for (const n of p.cluster.nodes) ov.append(this.rackTag(n));
+    const zones = [...new Set(p.cluster.nodes.map((n) => n.zone))];
+    if (zones.length > 1) for (const z of zones) ov.append(h('div', { class: 'zone-tag', 'data-anchor': `zone:${z}`, 'data-align': 'top' }, z));
+    const victimMode = p.phase === 'preemptVictims';
+    const mine = p.placedThisWave();
+    for (const n of p.cluster.nodes) {
+      for (const pod of p.podsOn(n.name)) {
+        const isVictimTarget = victimMode && p.pendingPreempt?.node === n.name;
+        ov.append(h('button', {
+          class: `chip-tag${pod.daemonSet ? ' ds' : ''}${this.victims.has(pod.name) ? ' victim' : ''}${isVictimTarget ? ' pickable' : ''}${mine.has(pod.name) ? ' mine' : ''}`,
+          'data-anchor': `chip:${pod.name}`, 'data-chip': pod.name, 'data-align': 'mid',
+          title: mine.has(pod.name) ? 'Click to send it back to the queue' : isVictimTarget ? 'Click to choose it as a victim' : 'Click to read its spec',
+          onclick: () => this.clickChip(pod.name),
+        }, pod.name, pod.priority !== undefined && (victimMode || p.phase === 'preemptNode') ? ` · p${pod.priority}` : ''));
+      }
+    }
+    const arriving = p.pendingPreempt?.pod;
+    for (const pod of [...(arriving ? [arriving] : []), ...p.queue, ...p.waiting]) ov.append(this.botTag(pod, pod === arriving, p.waiting.includes(pod)));
+    const step = this.coachStep;
+    if (step) ov.append(this.coachBubble(step));
 
-    const inspector = h('aside', { class: 'inspector', 'aria-label': 'Inspector', 'aria-live': 'polite' });
-    this.fillInspector(inspector);
-
+    // Bottom bar: what's selected, feedback, actions.
+    const sel = this.selected ? p.pod(this.selected) : null;
     const canSched = p.phase === 'placing' && p.queue.every((q) => legalNodes(q, p.cluster).length === 0);
-    const actions = h('footer', { class: 'actions' },
-      h('button', { class: 'btn', onclick: () => this.hint(), disabled: p.phase !== 'placing' }, 'Hint'),
-      h('button', { class: 'btn', onclick: () => this.undo(), disabled: !p.canUndo() }, 'Undo'),
-      h('button', { class: 'btn', onclick: () => this.retry(), disabled: p.phase !== 'placing' }, 'Retry wave'),
-      h('div', { class: 'msg', role: 'status' }, this.msg),
-      p.phase === 'preemptVictims'
-        ? h('button', { class: 'btn primary big', onclick: () => this.confirmVictims() }, `Evict ${this.victims.size || ''}`.trim())
-        : h('button', { class: 'btn primary big', onclick: () => this.schedule(), disabled: !canSched, title: canSched ? '' : 'Place every pod that can run first' }, 'Schedule'),
+    const allPlaced = p.phase === 'placing' && p.queue.length === 0;
+    const status = this.status(allPlaced);
+    const bottom = h('footer', { class: 'hud-bottom' },
+      h('div', { class: 'selbox' }, sel
+        ? [h('span', { class: 'dot', style: `--c:${appCss(sel.app)}` }), h('div', { class: 'seltext' }, h('b', {}, sel.name), h('span', { class: 'dim' }, ` needs ${needLine(sel)}`),
+          this.difficulty === 'easy' && !this.level.guided ? h('div', { class: 'plainline' }, plainLine(sel, this.topics)) : null),
+        h('button', { class: 'btn small ghost', onclick: () => { const same = this.drawer?.name === sel.name; this.drawer = { kind: 'pod', name: sel.name }; this.drawerOpen = !(this.drawerOpen && same); this.render(); } }, 'Spec')]
+        : h('span', { class: 'dim' }, p.phase === 'preemptNode' ? 'Click the node the scheduler preempts on.' : victimMode ? 'Click the pods it evicts, then Evict.' : p.queue.length ? 'Click a waiting pod to pick it up.' : '')),
+      h('div', { class: `status ${status.kind}`, role: 'status' }, status.text),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn ghost', onclick: () => this.undo(), disabled: !p.canUndo() || !!step, 'aria-keyshortcuts': 'U' }, 'Undo'),
+        h('button', { class: 'btn ghost', onclick: () => this.hint(), disabled: p.phase !== 'placing' || !!step, 'aria-keyshortcuts': 'H' }, 'Hint'),
+        victimMode
+          ? h('button', { class: 'btn primary big', onclick: () => this.confirmVictims() }, `Evict${this.victims.size ? ` ${this.victims.size}` : ''}`)
+          : h('button', { class: `btn primary big${allPlaced ? ' pulse' : ''}`, 'data-coach': 'schedule', onclick: () => this.schedule(), disabled: !canSched || (!!step && step.expect !== 'schedule'), title: canSched ? '' : 'Place every pod that can run first', 'aria-keyshortcuts': 'S' }, 'Schedule'),
+      ),
     );
-    this.root.append(h('div', { class: 'play' }, top, h('div', { class: 'main' }, queue, board, inspector), actions));
-    this.ro.disconnect(); this.ro.observe(sky); this.ro.observe(nodes);
-    requestAnimationFrame(() => this.syncBoard(true));
+    const drawer = this.drawerOpen ? this.drawerEl() : null;
+    this.root.append(h('div', { class: `play${drawer ? ' with-drawer' : ''}` }, top, ov, drawer, bottom));
+    this.host.hall.setOverlay(ov);
+    // Keep the racks clear of the HUD bars and the drawer, then show the current state.
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const dr = drawer && vw > 760 ? vw - drawer.getBoundingClientRect().left : 0;
+    this.host.hall.setInsets(top.getBoundingClientRect().bottom + 8, dr, vh - bottom.getBoundingClientRect().top + 8);
+    this.syncHall();
+  }
+
+  private status(allPlaced: boolean): { kind: string; text: string } {
+    const p = this.play;
+    if (this.msg) return { kind: this.msgKind, text: this.msg };
+    if (p.phase !== 'placing') return { kind: '', text: '' };
+    if (allPlaced) return { kind: 'ok', text: 'Every pod has a node. Press Schedule.' };
+    if (this.difficulty !== 'expert') {
+      const stuck = p.queue.find((q) => !p.mayWait(q) && legalNodes(q, p.cluster).length === 0);
+      if (stuck && p.placedThisWave().size) return { kind: 'warn', text: `${stuck.name} doesn't fit on any node now. Something placed earlier has to move: click a pod in a rack to send it back.` };
+    }
+    return { kind: '', text: '' };
   }
 
   private timeline() {
-    const t = h('div', { class: 'timeline', 'aria-label': 'Timeline' });
+    if (this.level.waves.length < 2 && !this.level.events.some(Boolean)) return h('span', { class: 'spacer' });
+    const t = h('div', { class: 'timeline', 'aria-label': 'What happens in this level' });
     this.level.waves.forEach((_, i) => {
       t.append(h('span', { class: i === this.play.wave ? 'now' : i < this.play.wave ? 'done' : '' }, `wave ${i + 1}`));
       const e = this.level.events[i];
       if (e) t.append(h('span', { class: `ev${i < this.play.wave ? ' done' : ''}` }, evLabel(e)));
     });
-    return this.level.waves.length > 1 || this.level.events.some(Boolean) ? t : h('span');
-  }
-  private chances() {
-    const total = this.play.refusalsLeft + this.play.refusalsUsed;
-    const c = h('div', { class: 'chances', title: 'Refusals you can still take before the level resets' }, 'chances');
-    for (let i = 0; i < total; i++) c.append(h('i', { class: i < this.play.refusalsLeft ? '' : 'used' }));
-    return c;
+    return t;
   }
 
-  private podCard(pod: PodSpec, arriving = false, waiting = false) {
-    const sel = this.selected === pod.name;
-    const b = h('button', {
-      class: `pod${sel ? ' sel' : ''}${waiting ? ' wait' : ''}`, style: `--c:${css(pod.app)}`, draggable: !arriving && !waiting ? 'true' : undefined,
-      'aria-pressed': sel ? 'true' : 'false', 'data-pod': pod.name,
-      onclick: () => { if (arriving || waiting) { this.inspect = { kind: 'pod', name: pod.name }; this.render(); return; } this.select(pod.name); },
-      ondragstart: (e: Event) => { (e as DragEvent).dataTransfer?.setData('text/plain', pod.name); this.selected = pod.name; },
-    },
-    h('b', {}, pod.name), h('span', { class: 'req' }, reqLine(pod)),
-    pod.priority !== undefined ? h('span', { class: 'badge' }, `priority ${pod.priority}${pod.preemptionPolicy === 'Never' ? ' · Never' : ''}`) : null,
-    this.play.mayWait(pod) || waiting ? h('span', { class: 'badge' }, 'may wait') : null,
-    );
-    return b;
-  }
-
-  private nodeCard(n: NodeSpec, i: number) {
+  private rackTag(n: NodeSpec) {
     const p = this.play, u = used(p.cluster, n.name);
-    const pods = p.podsOn(n.name);
-    const mine = p.placedThisWave();
     const target = this.hintNode === n.name || (p.phase === 'preemptVictims' && p.pendingPreempt?.node === n.name);
-    const card = h('div', {
-      class: `node${n.unschedulable ? ' cordoned' : ''}${target ? ' target' : ''}`, role: 'listitem button', tabindex: '0', 'data-node': n.name,
-      'aria-label': `${n.name}, ${n.zone}, ${cpu(n.allocatable.cpu - u.cpu)} CPU free${n.allocatable.memory < BIG ? `, ${mem(n.allocatable.memory - u.memory)} memory free` : ''}`,
-      onclick: (e: Event) => { if ((e.target as HTMLElement).closest('button.chip')) return; this.clickNode(n.name); },
-      onkeydown: (e: Event) => { const k = (e as KeyboardEvent).key; if (k === 'Enter' || k === ' ') { e.preventDefault(); this.clickNode(n.name); } },
-      onmouseenter: () => { const s = this.selected && p.pod(this.selected); this.host.board.showGhost(s ? n.name : null, s ? requests(s).cpu : 0); },
-      onmouseleave: () => this.host.board.showGhost(null),
-      ondragover: (e: Event) => { e.preventDefault(); card.classList.add('drop'); },
-      ondragleave: () => card.classList.remove('drop'),
-      ondrop: (e: Event) => { e.preventDefault(); card.classList.remove('drop'); const name = (e as DragEvent).dataTransfer?.getData('text/plain'); if (name) { this.selected = name; this.clickNode(n.name); } },
+    const freeCpu = n.allocatable.cpu - u.cpu, freeMem = n.allocatable.memory - u.memory;
+    return h('button', {
+      class: `rack-tag${target ? ' target' : ''}${n.unschedulable ? ' cordoned' : ''}`, 'data-anchor': `node:${n.name}`, 'data-node': n.name,
+      'aria-label': `${n.name}, ${n.zone}: ${cpuWords(freeCpu)} free${n.allocatable.memory < BIG ? `, ${mem(freeMem)} memory free` : ''}`,
+      onclick: () => this.clickNode(n.name),
+      onmouseenter: () => { const s = this.selected && p.pod(this.selected); this.host.hall.showGhost(s ? n.name : null, s ? requests(s).cpu : 0); },
+      onmouseleave: () => this.host.hall.showGhost(null),
     },
-    h('div', { class: 'nm' }, h('b', {}, n.name), h('span', { class: 'zone' }, n.zone), i < 9 ? h('kbd', { 'aria-hidden': 'true' }, String(i + 1)) : null),
-    h('div', { class: 'chips' },
+    h('span', { class: 'nm' }, n.name, h('span', { class: 'info', role: 'presentation', onclick: (e: Event) => { e.stopPropagation(); this.drawer = { kind: 'node', name: n.name }; this.drawerOpen = true; this.render(); }, title: `Describe ${n.name}` }, 'i')),
+    h('span', { class: 'free' }, h('b', {}, cpuWords(freeCpu)), ' free', n.allocatable.memory < BIG ? h('span', { class: 'mem' }, ` · ${mem(freeMem)}`) : null),
+    h('span', { class: 'tags' },
       ...Object.entries(n.labels ?? {}).map(([k, v]) => h('span', { class: 'lab' }, `${k}=${v}`)),
-      ...(n.taints ?? []).map((t) => h('span', { class: 'lab taint' }, `${t.key}${t.value !== undefined ? '=' + t.value : ''}:${t.effect}`)),
-      n.unschedulable ? h('span', { class: 'lab cordon' }, 'SchedulingDisabled') : null,
+      ...(n.taints ?? []).map((t) => h('span', { class: 'lab taint' }, `⛔ ${t.key}${t.value !== undefined ? '=' + t.value : ''}:${t.effect}`)),
+      n.unschedulable ? h('span', { class: 'lab cordon' }, '✕ cordoned') : null,
+      n.capacity.cpu > n.allocatable.cpu && this.level.world === 1 && this.level.id !== '1-1' ? h('span', { class: 'lab res' }, `${cpu(n.capacity.cpu - n.allocatable.cpu)} reserved`) : null,
     ),
-    this.bar('cpu', u.cpu, n.allocatable.cpu, n.capacity.cpu),
-    n.allocatable.memory < BIG ? this.bar('mem', u.memory, n.allocatable.memory, n.capacity.memory) : null,
-    h('div', { class: 'placed' }, ...pods.map((pod) => {
-      const victim = this.victims.has(pod.name);
-      return h('button', {
-        class: `chip${pod.daemonSet ? ' ds' : ''}${mine.has(pod.name) ? '' : ' old'}${victim ? ' victim' : ''}`, style: `--c:${css(pod.app)}`,
-        title: mine.has(pod.name) ? 'Click to inspect · double-click to take back' : 'Click to inspect',
-        onclick: () => this.clickChip(pod, n.name), ondblclick: () => this.takeBack(pod.name), 'data-chip': pod.name,
-      }, pod.name);
-    })),
-    );
-    return card;
-  }
-
-  private bar(kind: 'cpu' | 'mem', u: number, alloc: number, capacity: number) {
-    const f = kind === 'cpu' ? cpu : mem;
-    return h('div', {},
-      h('div', { class: `bar${kind === 'mem' ? ' mem' : ''}` }, h('i', { style: `width:${Math.min(100, (u / alloc) * 100)}%` })),
-      h('div', { class: 'nums' }, h('span', { title: 'requested / allocatable' }, `${kind} ${f(u)}/${f(alloc)}`), h('span', { class: 'cap', title: 'Capacity' }, `cap ${f(capacity)}`)),
     );
   }
 
-  private fillInspector(el: HTMLElement) {
+  private botTag(pod: PodSpec, arriving: boolean, waiting: boolean) {
+    const sel = this.selected === pod.name;
+    return h('button', {
+      class: `bot-tag${sel ? ' sel' : ''}${waiting ? ' wait' : ''}${arriving ? ' arriving' : ''}`, 'data-anchor': `pod:${pod.name}`, 'data-align': 'top', 'data-pod': pod.name,
+      style: `--c:${appCss(pod.app)}`, 'aria-pressed': sel ? 'true' : 'false',
+      onclick: () => this.clickPod(pod.name),
+    },
+    h('b', {}, pod.name), h('span', {}, needLine(pod)),
+    pod.priority !== undefined ? h('span', { class: 'badge' }, `priority ${pod.priority}${pod.preemptionPolicy === 'Never' ? ' · Never' : ''}`) : null,
+    waiting || this.play.mayWait(pod) ? h('span', { class: 'badge' }, waiting ? 'Pending (allowed)' : 'may wait') : null,
+    );
+  }
+
+  private coachBubble(s: CoachStep) {
+    const fixed = s.target === 'schedule';
+    return h('div', { class: `coach${fixed ? ' fixed' : s.target.startsWith('pod:') ? ' on-pod' : ' on-node'}`, ...(fixed ? {} : { 'data-anchor': s.target, 'data-align': 'mid' }), role: 'note' },
+      h('div', { class: 'coach-step' }, `Step ${this.coachAt + 1} of ${this.coach.length}`),
+      h('p', {}, s.text),
+      s.next ? h('button', { class: 'btn small primary', onclick: () => this.coachNext() }, 'Next') : null,
+    );
+  }
+
+  private drawerEl() {
     const p = this.play;
-    const ins = this.inspect ?? (this.selected ? { kind: 'pod' as const, name: this.selected } : p.pendingPreempt ? { kind: 'pod' as const, name: p.pendingPreempt.pod.name } : null);
-    if (!ins) {
-      el.append(h('h3', {}, 'Inspector'), h('p', { class: 'dim' }, 'Select a pod to read its spec, or a node to describe it.'));
-      return;
-    }
-    const tabs = h('div', { class: 'tabs' });
-    el.append(tabs);
-    if (ins.kind === 'pod') {
-      const pod = this.findPod(ins.name);
-      if (!pod) return;
-      el.append(h('h3', {}, `pod/${pod.name}`));
-      if (this.difficulty === 'easy') { const line = plainLine(pod, this.topics); if (line) el.append(h('p', { class: 'plain' }, line)); }
-      el.append(yaml(podYaml(pod), ins.highlight));
+    const d = this.drawer ?? (this.selected ? { kind: 'pod' as const, name: this.selected } : null);
+    const el = h('aside', { class: 'drawer', 'aria-label': 'Details' },
+      h('div', { class: 'row' }, h('b', {}, d?.kind === 'node' ? 'Node' : 'Pod spec'), h('span', { class: 'spacer' }), h('button', { class: 'icon-btn', onclick: () => { this.drawerOpen = false; this.render(); }, 'aria-label': 'Close' }, '×')));
+    if (!d) { el.append(h('p', { class: 'dim' }, 'Pick a pod to read its YAML, or press i on a node.')); return el; }
+    if (d.kind === 'pod') {
+      const pod = this.findPod(d.name);
+      if (!pod) return el;
+      const line = plainLine(pod, this.topics);
+      if (line) el.append(h('p', { class: 'plainline' }, line));
+      el.append(h('div', { class: 'cmd' }, `pod/${pod.name}`), yaml(podYaml(pod), d.highlight));
+      el.append(h('p', { class: 'dim small' }, 'The scheduler reads requests, never limits.'));
     } else {
-      const n = p.cluster.nodes.find((x) => x.name === ins.name);
-      if (!n) return;
+      const n = p.cluster.nodes.find((x) => x.name === d.name);
+      if (!n) return el;
       const u = used(p.cluster, n.name);
-      el.append(h('div', { class: 'cmd' }, `$ ${CLI} describe node ${n.name}`), yaml(describeNode(n), ins.highlight));
+      el.append(h('div', { class: 'cmd' }, `$ ${CLI} describe node ${n.name}`), yaml(describeNode(n), d.highlight));
       el.append(yaml(['Allocated resources:', `  cpu:     ${cpu(u.cpu)} (${Math.round((u.cpu / n.allocatable.cpu) * 100)}%)`, `  memory:  ${mem(u.memory)}${n.allocatable.memory < BIG ? ` (${Math.round((u.memory / n.allocatable.memory) * 100)}%)` : ''}`,
         'Non-terminated Pods:', ...p.podsOn(n.name).map((x) => `  ${x.name.padEnd(18)} ${cpu(requests(x).cpu).padStart(6)}  ${mem(requests(x).memory).padStart(6)}`)].join('\n')));
     }
+    return el;
   }
 
   private findPod(name: string): PodSpec | undefined {
@@ -216,104 +277,130 @@ export class PlayView {
     return p.pod(name) ?? p.waiting.find((x) => x.name === name) ?? p.cluster.placed.find((x) => x.pod.name === name)?.pod ?? (p.pendingPreempt?.pod.name === name ? p.pendingPreempt.pod : undefined);
   }
 
-  /** Aligns the 3D towers to the node cards and updates the pods in them. */
-  syncBoard(animate: boolean) {
-    const sky = $('.sky', this.root), nodesEl = $('.nodes', this.root);
-    if (!sky || !nodesEl) return;
-    this.host.placeStage(sky);
-    const sr = sky.getBoundingClientRect();
-    const specs = this.play.cluster.nodes.map((n) => {
-      const card = nodesEl.querySelector(`[data-node="${CSS.escape(n.name)}"]`) as HTMLElement;
-      const r = card.getBoundingClientRect();
-      return { name: n.name, zone: n.zone, x: r.left + r.width / 2 - sr.left, width: r.width, cpu: n.allocatable.cpu, mem: n.allocatable.memory, tainted: (n.taints ?? []).some((t) => t.effect !== 'PreferNoSchedule'), cordoned: !!n.unschedulable };
-    });
-    const b = this.host.board;
-    b.layout(specs);
-    for (const n of this.play.cluster.nodes) {
-      b.setBlocks(n.name, this.play.podsOn(n.name).map((pod) => ({ name: pod.name, cpu: requests(pod).cpu, mem: requests(pod).memory, app: pod.app, daemon: !!pod.daemonSet })), animate);
-    }
+  // ------------------------------------------------------------------ actions
+  private say(text: string, kind: '' | 'ok' | 'warn' = '', ms = 0) {
+    this.msg = text; this.msgKind = kind;
+    clearTimeout(this.okTimer);
+    if (ms) this.okTimer = window.setTimeout(() => { this.msg = ''; this.msgKind = ''; if (!this.modal) this.render(); }, ms);
   }
 
-  // ------------------------------------------------------------------ actions
+  clickPod(name: string) {
+    const p = this.play;
+    if (!p.pod(name)) { this.drawer = { kind: 'pod', name }; this.drawerOpen = true; this.render(); return; }
+    this.select(name);
+  }
+
   select(name: string) {
-    this.dismissToast();
-    this.selected = this.selected === name ? null : name;
-    this.inspect = null; this.hintNode = null;
+    const s = this.coachStep;
+    if (s?.next) return;
+    if (s && s.expect === 'select' && name !== s.pod) return;
+    this.dismissRefusal();
+    this.selected = this.selected === name && !s ? null : name;
+    if (this.drawer?.kind === 'pod') this.drawer = null;
+    this.hintNode = null;
     sfx.select();
+    this.host.hall.select(this.selected);
+    if (s?.expect === 'select') this.coachAt++;
     this.render();
     if (this.selected) (this.root.querySelector(`[data-pod="${CSS.escape(this.selected)}"]`) as HTMLElement | null)?.focus();
   }
 
-  clickChip(pod: PodSpec, node: string) {
+  clickChip(name: string) {
     const p = this.play;
-    if (p.phase === 'preemptVictims' && node === p.pendingPreempt?.node) {
-      if (this.victims.has(pod.name)) this.victims.delete(pod.name); else this.victims.add(pod.name);
+    const on = p.cluster.placed.find((x) => x.pod.name === name);
+    if (!on) return;
+    if (p.phase === 'preemptVictims' && on.node === p.pendingPreempt?.node) {
+      if (this.victims.has(name)) this.victims.delete(name); else this.victims.add(name);
       this.render(); return;
     }
-    this.inspect = { kind: 'pod', name: pod.name };
-    this.render();
+    if (p.phase === 'preemptNode') return this.clickNode(on.node);
+    // While placing, a click on a pod in a rack with a pod in hand means "this rack".
+    if (p.phase === 'placing' && this.selected && p.pod(this.selected)) return this.clickNode(on.node);
+    if (p.placedThisWave().has(name) && !this.coachStep) return this.takeBack(name);
+    this.drawer = { kind: 'pod', name }; this.drawerOpen = true; this.render();
   }
 
   takeBack(name: string) {
     const r = this.play.unplace(name);
-    if (r.ok) { this.msg = `${name} is back in the queue.`; this.selected = name; this.render(); }
-    else if (r.blocker) { this.msg = `${r.blocker} only fits because of ${name}. Take ${r.blocker} back first.`; this.render(); }
+    if (r.ok) { this.say(`${name} is back in the queue.`, '', 2500); this.selected = name; this.syncHall(); this.render(); }
+    else if (r.blocker) { this.say(`${r.blocker} only fits because of ${name}. Send ${r.blocker} back first.`, 'warn'); this.render(); }
   }
 
   clickNode(node: string) {
     const p = this.play;
-    this.dismissToast();
+    const s = this.coachStep;
+    if (s?.next) return;
+    this.dismissRefusal();
     if (p.phase === 'preemptNode') return this.preemptNode(node);
-    if (p.phase === 'preemptVictims') { this.inspect = { kind: 'node', name: node }; this.render(); return; }
-    if (p.phase !== 'placing') return;
-    if (!this.selected || !p.pod(this.selected)) { this.inspect = { kind: 'node', name: node }; this.render(); return; }
+    if (p.phase === 'preemptVictims' || p.phase !== 'placing' || !this.selected || !p.pod(this.selected)) {
+      if (s) return;
+      this.drawer = { kind: 'node', name: node }; this.drawerOpen = true; this.render(); return;
+    }
+    if (s && (s.expect === 'refuse' || s.expect === 'place') && node !== s.node) return;
     const pod = this.selected;
     const res = p.tryPlace(pod, node);
     this.hintNode = null;
     if (res.ok) {
       sfx.place();
-      this.msg = '';
-      // Keep going with the next pod of the queue.
+      this.host.hall.flash(node, 'ok');
+      this.say(`✓ ${pod} is running on ${node}.`, 'ok', 2200);
       this.selected = p.queue[0]?.name ?? null;
-      if (this.level.guided && p.queue.length === 0) this.msg = 'Every pod is placed. Press Schedule to commit the wave.';
+      this.syncHall();
+      if (s?.expect === 'place') this.coachAt++;
+      if (this.coachStep?.expect === 'allPlaced' && p.queue.length === 0) this.coachAt++;
       this.render();
       return;
     }
     sfx.refuse();
-    this.host.board.flash(node, 'refuse');
-    this.inspect = { kind: 'pod', name: pod, highlight: res.why.field };
+    this.host.hall.flash(node, 'refuse');
+    this.host.hall.bounce(pod, node);
+    // In the guided level, mistakes are free.
+    if (s) { p.refusalsUsed--; p.refusalsLeft++; p.misses.pop(); if ((p.phase as string) === 'rolledBack') p.phase = 'placing'; }
+    const free = !!s;
+    if (s?.expect === 'refuse') this.coachAt++;
+    this.drawer = { kind: 'pod', name: pod, highlight: res.why.field };
+    // Show the field that decided, next to the racks, on screens wide enough for it.
+    if (!s && innerWidth > 760) this.drawerOpen = true;
     if ((p.phase as string) === 'rolledBack') { this.render(); this.host.failed(p); return; }
     this.render();
-    this.toast(h('div', { class: 'card' },
-      h('div', { class: 'kicker' }, `${node} refused ${pod}`),
+    this.showRefusal(h('div', { class: 'card refusal' },
+      h('div', { class: 'kicker bad' }, `✕ ${node} can't take ${pod}`),
+      h('p', { class: 'saw' }, res.why.saw),
+      h('p', { class: 'why' }, res.why.why),
+      h('div', { class: 'kicker' }, 'What the cluster says'),
       eventLine('Warning', 'FailedScheduling', `pod/${pod}`, res.message),
-      h('p', { class: 'why' }, h('b', {}, 'Saw: '), res.why.saw),
-      h('p', { class: 'why' }, h('b', {}, 'Why: '), res.why.why),
-      h('p', { class: 'dim' }, p.refusalsLeft === 0 ? 'No chances left: one more refusal resets the level.' : `${p.refusalsLeft} chance${p.refusalsLeft === 1 ? '' : 's'} left.`),
+      h('div', { class: 'row' },
+        h('span', { class: 'dim' }, free ? 'This one was free.' : p.refusalsLeft === 0 ? 'No hearts left: one more mistake resets the level.' : `${p.refusalsLeft} heart${p.refusalsLeft === 1 ? '' : 's'} left.`),
+        h('span', { class: 'spacer' }),
+        this.drawerOpen ? null : h('button', { class: 'btn small', onclick: () => { this.dismissRefusal(); this.drawerOpen = true; this.render(); } }, 'Show in the spec'),
+      ),
     ));
   }
 
-  undo() { this.play.undoMove(); this.msg = ''; this.render(); }
-  retry() { this.play.retryWave(); this.msg = 'Wave reset.'; this.selected = null; this.render(); }
+  undo() { this.play.undoMove(); this.say(''); this.syncHall(); this.render(); }
+  retry() { this.play.retryWave(); this.say('Wave reset.', '', 2000); this.selected = this.play.queue[0]?.name ?? null; this.syncHall(); this.render(); }
 
   hint() {
     const h1 = this.play.hint();
-    if (!h1) { this.msg = 'No hint here: try Schedule.'; this.render(); return; }
+    if (!h1) { this.say('No hint here: try Schedule.', '', 3000); this.render(); return; }
     this.play.hintsUsed++;
-    if (h1.undo) { this.msg = `Hint: ${h1.pod} doesn't belong on ${h1.node}. Double-click it there to take it back.`; this.hintNode = h1.node; this.inspect = { kind: 'pod', name: h1.pod }; }
-    else { this.msg = `Hint: ${h1.pod} goes on ${h1.node}.`; this.selected = h1.pod; this.hintNode = h1.node; this.inspect = null; }
+    if (h1.undo) { this.say(`Hint: ${h1.pod} doesn't belong on ${h1.node}. Click it there to send it back.`, 'warn'); this.hintNode = h1.node; }
+    else { this.say(`Hint: ${h1.pod} goes on ${h1.node}.`, 'warn'); this.selected = h1.pod; this.hintNode = h1.node; this.host.hall.select(h1.pod); }
     this.render();
   }
 
-  toast(card: HTMLElement) {
-    this.toastEl?.remove();
-    const t = h('div', { class: 'toast', role: 'alert' }, card);
-    const close = () => { t.remove(); if (this.toastEl === t) this.toastEl = null; };
-    card.append(h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'btn small', onclick: close }, 'OK')));
-    document.getElementById('ui')!.append(t);
-    this.toastEl = t;
+  private showRefusal(card: HTMLElement) {
+    this.dismissRefusal();
+    // A light backdrop: the mistake can't be missed, and any click (or Esc) puts it away.
+    const ok = h('button', { class: 'btn small primary', onclick: () => this.dismissRefusal() }, 'Got it');
+    const rows = card.querySelectorAll(':scope > .row');
+    if (rows.length) rows[rows.length - 1].append(ok); else card.append(h('div', { class: 'row' }, h('span', { class: 'spacer' }), ok));
+    const back: HTMLElement = h('div', { class: 'toast-back', onclick: (e: Event) => { if (e.target === back) this.dismissRefusal(); } }, h('div', { class: 'toast', role: 'alert' }, card));
+    document.getElementById('ui')!.append(back);
+    this.refusalEl = back;
+    ok.focus();
   }
-  dismissToast() { if (this.toastEl) { this.toastEl.remove(); this.toastEl = null; return true; } return false; }
+  dismissRefusal() { if (this.refusalEl) { this.refusalEl.remove(); this.refusalEl = null; return true; } return false; }
   hasModal() { return !!this.modal; }
   private show(...kids: (Node | string | null | false)[]) {
     this.modal?.close();
@@ -325,54 +412,56 @@ export class PlayView {
   // ------------------------------------------------------------------ schedule and events
   schedule() {
     const p = this.play;
-    this.dismissToast();
+    this.dismissRefusal();
     const before = p.wave;
     const res = p.schedule();
+    if (this.coachStep?.expect === 'schedule') this.coachAt++;
     if (!res.ok && res.reason === 'stuck') {
       sfx.refuse();
       const m = this.show(
         h('div', { class: 'kicker' }, 'Pending'), h('h2', {}, `${res.pod.name} has nowhere to run`),
+        h('p', {}, 'No node has room for it, or every node with room is off limits. A real cluster would leave it Pending with this event:'),
         eventLine('Warning', 'FailedScheduling', `pod/${res.pod.name}`, res.message),
-        h('p', {}, (this.level.pendingOk ?? []).length ? `Only ${this.level.pendingOk!.join(', ')} may wait in this level. Rearrange so this pod fits.` : 'Every pod must run in this level. Rearrange the wave so this one fits too.'),
-        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => { m.close(); this.retry(); } }, 'Retry wave'), h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: () => m.close() }, 'Back to the board')),
+        h('p', {}, (this.level.pendingOk ?? []).length ? `Only ${this.level.pendingOk!.join(', ')} may wait in this level. Rearrange so this pod fits.` : 'Every pod must run in this level. Move pods around so this one fits too.'),
+        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => { m.close(); this.retry(); } }, 'Start the wave over'), h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: () => m.close() }, 'Back to the board')),
       );
       return;
     }
     if (!res.ok) {
-      sfx.event();
       this.eventEffect(res.event, true);
       const m = this.show(
-        h('div', { class: 'kicker' }, evLabel(res.event)), h('h2', {}, 'It went wrong'),
+        h('div', { class: 'kicker bad' }, evLabel(res.event)), h('h2', {}, 'That plan broke'),
         h('p', {}, res.message),
         res.detail ? eventLine('Warning', 'FailedScheduling', res.detail.split(':')[0], res.detail.slice(res.detail.indexOf(':') + 2)) : null,
-        h('p', { class: 'why' }, h('b', {}, 'Why: '), p.misses[p.misses.length - 1]?.why ?? ''),
-        h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: () => { m.close(); this.retry(); } }, `Retry wave ${p.wave + 1}`)),
+        h('p', { class: 'why' }, p.misses[p.misses.length - 1]?.why ?? ''),
+        h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: () => { m.close(); if (res.event.kind === 'zoneDown') this.host.hall.dimZone(res.event.zone, false); this.retry(); } }, `Try wave ${p.wave + 1} again`)),
       );
       return;
     }
     sfx.schedule();
-    if (res.next === 'preemptNode') { this.selected = null; this.msg = `${p.pendingPreempt!.pod.name} has no room. Click the node the scheduler will preempt on.`; this.render(); this.arrival(res.event!); return; }
+    if (res.next === 'preemptNode') { this.selected = null; this.say(`${p.pendingPreempt!.pod.name} has no room. Click the node the scheduler will preempt on.`, 'warn'); this.syncHall(); this.render(); this.arrival(res.event!); return; }
     this.afterAdvance(res, before);
   }
 
   private afterAdvance(res: Extract<ScheduleResult, { ok: true }>, before: number) {
     const p = this.play;
     this.selected = p.queue[0]?.name ?? null; this.victims.clear(); this.hintNode = null;
-    this.msg = p.phase === 'placing' ? `Wave ${p.wave + 1}: place the new pods.` : '';
+    this.say(p.phase === 'placing' && p.wave !== before ? `Wave ${p.wave + 1}: place the new pods.` : '', '');
     if (res.event) this.eventEffect(res.event, false);
+    this.syncHall();
     this.render();
     const after = () => { if (p.phase === 'won') { sfx.win(); this.host.won(p); } };
-    if (res.event) this.eventCard(res.event, res.requeued, after);
-    else if (p.phase === 'won') after();
-    else if (p.wave !== before) this.msg = `Wave ${p.wave + 1} arrived.`;
+    const wait = this.host.hall.motion ? 650 : 0;
+    if (res.event) setTimeout(() => this.eventCard(res.event!, res.requeued, after), wait);
+    else if (p.phase === 'won') setTimeout(after, wait);
   }
 
   private eventEffect(e: GameEvent | null, failed: boolean) {
     if (!e) return;
-    const b = this.host.board;
+    const b = this.host.hall;
     if (e.kind === 'drain') b.flash(e.node, 'drain');
     if (e.kind === 'zoneDown') b.dimZone(e.zone, true);
-    if (e.kind === 'nodeJoin') setTimeout(() => b.flash(e.node.name, 'join'), 50);
+    if (e.kind === 'nodeJoin') setTimeout(() => b.flash(e.node.name, 'join'), 100);
     if (failed) sfx.refuse(); else sfx.event();
   }
 
@@ -380,43 +469,44 @@ export class PlayView {
     const p = this.play;
     const body: (Node | string | null)[] = [];
     if (e.kind === 'drain') {
+      body.push(h('p', {}, `Time for maintenance on ${e.node}. Draining it stops new pods from going there and moves its pods off. DaemonSet pods stay.`));
       body.push(h('pre', { class: 'event normal' }, `$ ${CLI === 'oc' ? 'oc adm drain' : 'kubectl drain'} ${e.node} --ignore-daemonsets --delete-emptydir-data`));
-      body.push(h('p', {}, `${e.node} is cordoned and its pods are evicted. DaemonSet pods stay. ${requeued.length ? `Back in the queue: ${requeued.map((x) => x.name).join(', ')}.` : ''}`));
+      if (requeued.length) body.push(h('p', {}, `Back in the queue, waiting for a new node: ${requeued.map((x) => x.name).join(', ')}.`));
     } else if (e.kind === 'zoneDown') {
-      body.push(h('p', {}, `${e.zone} goes dark: its nodes and their pods are gone. ${e.keep.map((k) => `${k.app} needed at least ${k.min} running`).join('; ')}: it held.`));
+      body.push(h('p', {}, `${e.zone} lost power: its nodes and their pods are gone. ${e.keep.map((k) => `You needed at least ${k.min} ${k.app} still running`).join('; ')}, and you have it. That's why copies are spread over zones.`));
     } else if (e.kind === 'daemonSet') {
-      body.push(h('p', {}, `DaemonSet ${e.ds.name} rolls out: one pod on every node its selector and tolerations allow. Each found room.`));
+      body.push(h('p', {}, `A DaemonSet called ${e.ds.name} rolls out: it puts one pod on every node it is allowed on (a log or monitoring agent, for example). Each one found room.`));
     } else if (e.kind === 'nodeJoin') {
-      body.push(h('p', {}, `${e.node.name} joins in ${e.node.zone}. DaemonSet controllers add their pods to it right away.`));
+      body.push(h('p', {}, `A new node, ${e.node.name}, joins in ${e.node.zone}. DaemonSets add their pods to it right away.`));
     } else if (e.kind === 'preempt') {
       const placed = p.cluster.placed.find((x) => x.pod.name === e.pod.name);
       if (placed) body.push(eventLine('Normal', 'Scheduled', `pod/${e.pod.name}`, `Successfully assigned default/${e.pod.name} to ${placed.node}`));
-      else if (e.pod.preemptionPolicy === 'Never') body.push(h('p', {}, `${e.pod.name} has preemptionPolicy: Never. It evicts no one and waits Pending at the front of the queue.`));
-      body.push(h('p', {}, requeued.length ? `Back in the queue: ${requeued.map((x) => x.name).join(', ')}.` : ''));
+      else if (e.pod.preemptionPolicy === 'Never') body.push(h('p', {}, `${e.pod.name} has preemptionPolicy: Never. It evicts no one; it waits, Pending, at the front of the queue.`));
+      if (requeued.length) body.push(h('p', {}, `Back in the queue: ${requeued.map((x) => x.name).join(', ')}.`));
     }
-    if (p.waiting.length && p.phase === 'won') body.push(h('p', { class: 'dim' }, `Still Pending, as allowed: ${p.waiting.map((x) => x.name).join(', ')}. Low-priority work waits for room.`));
-    const m = this.show(h('div', { class: 'kicker' }, 'Event'), h('h2', {}, evLabel(e)), ...body,
+    if (p.waiting.length && p.phase === 'won') body.push(h('p', { class: 'dim' }, `Still Pending, and that's fine here: ${p.waiting.map((x) => x.name).join(', ')}. Low-priority work waits for room.`));
+    const m = this.show(h('div', { class: 'kicker' }, 'Something happens'), h('h2', {}, evLabel(e)), ...body,
       h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: () => { m.close(); then(); } }, 'Continue')));
   }
 
   private arrival(e: GameEvent) {
     if (e.kind !== 'preempt') return;
     const pod = e.pod;
-    const m = this.show(h('div', { class: 'kicker' }, 'Priority arrival'), h('h2', {}, `${pod.name} needs room`),
-      h('p', {}, `${pod.name} has priority ${pod.priority} (${pod.priorityClassName}). No node has room for it, so the scheduler will preempt: evict lower-priority pods on one node.`),
+    const m = this.show(h('div', { class: 'kicker' }, 'An important pod arrives'), h('h2', {}, `${pod.name} needs room`),
+      h('p', {}, `${pod.name} has priority ${pod.priority} (${pod.priorityClassName}), higher than pods already running. No node has room, so the scheduler will preempt: evict lower-priority pods on one node to make room.`),
       eventLine('Warning', 'FailedScheduling', `pod/${pod.name}`, this.play.pendingMessage(pod).replace(/ preemption:.*$/, '')),
-      h('p', {}, h('b', {}, 'Step 1: '), 'click the node it will preempt on. ', h('b', {}, 'Step 2: '), 'pick the pods it evicts.'),
+      h('p', {}, h('b', {}, 'Step 1: '), 'click the node it will preempt on (the one where the pods to evict matter least). ', h('b', {}, 'Step 2: '), 'pick the pods it evicts.'),
       h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: () => m.close() }, 'Choose the node')));
   }
 
   private preemptNode(node: string) {
     const p = this.play;
     const r = p.choosePreemptNode(node);
-    if (r.ok) { sfx.select(); this.victims.clear(); this.msg = `Right node. Click the pods on ${node} it evicts, then press Evict.`; this.render(); return; }
-    sfx.refuse(); this.host.board.flash(node, 'refuse');
+    if (r.ok) { sfx.select(); this.victims.clear(); this.say(`Right node. Click the pods on ${node} it evicts, then press Evict.`, 'ok'); this.render(); return; }
+    sfx.refuse(); this.host.hall.flash(node, 'refuse');
     if (p.phase === 'rolledBack') { this.render(); this.host.failed(p); return; }
     this.render();
-    this.toast(h('div', { class: 'card' }, h('div', { class: 'kicker' }, `Not ${node}`), h('p', { class: 'why' }, h('b', {}, 'Saw: '), r.saw), h('p', { class: 'why' }, h('b', {}, 'Why: '), r.why)));
+    this.showRefusal(h('div', { class: 'card refusal' }, h('div', { class: 'kicker bad' }, `✕ Not ${node}`), h('p', { class: 'saw' }, r.saw), h('p', { class: 'why' }, r.why)));
   }
 
   private confirmVictims() {
@@ -429,17 +519,18 @@ export class PlayView {
       sfx.refuse();
       if (p.phase === 'rolledBack') { this.render(); this.host.failed(p); return; }
       this.render();
-      this.toast(h('div', { class: 'card' }, h('div', { class: 'kicker' }, 'Not those'), h('p', { class: 'why' }, h('b', {}, 'Saw: '), r.saw), h('p', { class: 'why' }, h('b', {}, 'Why: '), r.why)));
+      this.showRefusal(h('div', { class: 'card refusal' }, h('div', { class: 'kicker bad' }, '✕ Not those'), h('p', { class: 'saw' }, r.saw), h('p', { class: 'why' }, r.why)));
       return;
     }
     sfx.evict();
     const res = r.result as Extract<ScheduleResult, { ok: true }>;
     this.selected = null; this.victims.clear();
+    this.syncHall();
     this.render();
     const m = this.show(h('div', { class: 'kicker' }, 'Preempted'), h('h2', {}, `${pp.pod.name} runs on ${pp.node}`),
       ...names.map((v) => eventLine('Normal', 'Preempted', `pod/${v}`, `Preempted by pod ${pp.pod.name} on node ${pp.node}`)),
       eventLine('Normal', 'Scheduled', `pod/${pp.pod.name}`, `Successfully assigned default/${pp.pod.name} to ${pp.node}`),
-      h('p', { class: 'dim' }, 'The real Preempted event names the preemptor by its UID. Evicted pods go back to the queue.'),
+      h('p', { class: 'dim' }, 'The real Preempted event names the preemptor by its ID. Evicted pods go back to the queue.'),
       h('div', { class: 'row' }, h('span', { class: 'spacer' }), h('button', { class: 'btn primary', onclick: () => { m.close(); this.afterAdvance({ ...res, event: null }, before); } }, 'Continue')));
   }
 
@@ -447,7 +538,7 @@ export class PlayView {
   key(e: KeyboardEvent): boolean {
     const p = this.play;
     if (this.modal) return false;
-    if (e.key === 'Escape') { if (this.dismissToast()) return true; if (this.selected) { this.selected = null; this.render(); return true; } return false; }
+    if (e.key === 'Escape') { if (this.dismissRefusal()) return true; if (this.drawerOpen) { this.drawerOpen = false; this.render(); return true; } if (this.selected && !this.coachStep) { this.selected = null; this.host.hall.select(null); this.render(); return true; } return false; }
     if (/^[1-9]$/.test(e.key)) { const n = p.cluster.nodes[Number(e.key) - 1]; if (n) { this.clickNode(n.name); return true; } }
     if (e.key === '[' || e.key === ']') {
       if (!p.queue.length) return true;
@@ -455,18 +546,19 @@ export class PlayView {
       const j = (i + (e.key === ']' ? 1 : -1) + p.queue.length) % p.queue.length;
       this.select(p.queue[j].name); return true;
     }
-    if (e.key === 'u' || e.key === 'U' || ((e.ctrlKey || e.metaKey) && e.key === 'z')) { if (p.canUndo()) this.undo(); return true; }
-    if (e.key === 'h' || e.key === 'H') { this.hint(); return true; }
-    if (e.key === 's' || e.key === 'S') { const btn = this.root.querySelector('.actions .btn.primary') as HTMLButtonElement | null; if (btn && !btn.disabled) btn.click(); return true; }
+    if (e.key === 'u' || e.key === 'U' || ((e.ctrlKey || e.metaKey) && e.key === 'z')) { if (p.canUndo() && !this.coachStep) this.undo(); return true; }
+    if (e.key === 'h' || e.key === 'H') { if (!this.coachStep) this.hint(); return true; }
+    if (e.key === 's' || e.key === 'S') { const btn = this.root.querySelector('.hud-bottom .btn.primary') as HTMLButtonElement | null; if (btn && !btn.disabled) btn.click(); return true; }
+    if ((e.key === 'Enter' || e.key === ' ') && this.coachStep?.next) { this.coachNext(); return true; }
     return false;
   }
 }
 
 export function evLabel(e: GameEvent): string {
   switch (e.kind) {
-    case 'drain': return `drain ${e.node}`;
-    case 'zoneDown': return `${e.zone} fails`;
-    case 'daemonSet': return `DaemonSet ${e.ds.name}`;
+    case 'drain': return `${e.node} is drained`;
+    case 'zoneDown': return `${e.zone} goes down`;
+    case 'daemonSet': return `DaemonSet ${e.ds.name} rolls out`;
     case 'nodeJoin': return `${e.node.name} joins`;
     case 'preempt': return `${e.pod.name} arrives`;
   }

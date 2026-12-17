@@ -1,9 +1,36 @@
 // What the player sees when they are wrong: real event text, a reason, the field highlighted,
 // chances going down, the reset, the Why Pending? cases, the world check.
-const { launch, check, done, open, continueDialog, solveWithClicks } = require('./lib.cjs');
+const { launch, check, done, open, continueDialog, solveWithClicks, skipCoach, pick } = require('./lib.cjs');
 (async () => {
   const browser = await launch();
   const page = await open(browser);
+
+  // Brand new: Start here teaches the words first, then the guided level walks through one move at a time.
+  await page.click('button:has-text("Start here")');
+  check((await page.evaluate(() => window.__pending.screen)) === 'basics', 'Start here opens the basics before any level');
+  check(/Apps run in pods/.test(await page.locator('.card.basics').innerText()), 'basics step 1 explains pods');
+  await page.click('.card.basics button:has-text("All terms")');
+  check((await page.locator('.veil dl.glossary dt').count()) >= 20, 'All terms opens the glossary');
+  await continueDialog(page);
+  for (let i = 0; i < 3; i++) await page.click('.card.basics .btn.primary');
+  check(/Try the first level/.test(await page.locator('.card.basics .btn.primary').innerText()), 'the last basics step leads to the first level');
+  await page.click('.card.basics .btn.primary');
+  check(/New words/i.test(await page.locator('.card').first().innerText()), 'the first level card lists the new words');
+  await page.click('.btn.primary:has-text("Start")');
+  await page.waitForFunction(() => window.__pending.screen === 'play');
+  check(/Step 1 of 7/i.test(await page.locator('.coach').innerText()), 'the guided level opens with coach step 1');
+  await page.click('[data-node="node-a"]');
+  check((await page.evaluate(() => window.__pending.play.cluster.placed.length)) === 0, 'off-script clicks are ignored while the coach talks');
+  await page.click('.coach .btn.primary'); await page.click('.coach .btn.primary');
+  check(/pick it up/i.test(await page.locator('.coach').innerText()), 'coach asks to pick up the big pod');
+  const step = await page.evaluate(() => { const v = window.__pending.view; return v.coach[v.coachAt + 1]; });
+  await page.click(`[data-pod="${step.pod}"]`);
+  await page.click(`[data-node="${step.node}"]`);
+  check(/can't take/i.test(await page.locator('.toast').innerText()), 'the planned mistake shows what went wrong');
+  check((await page.locator('.hearts span.on').count()) === 5, 'the planned mistake costs no heart');
+  const g = await solveWithClicks(page);
+  check(g === '3 of 3 stars', `the guided level finishes with clicks (${g})`);
+  await page.evaluate(() => document.querySelector('.veil')?.remove());
 
   // 1-2: put db (requests 2 CPU) on node-b (1500m allocatable): refused with the real message.
   await page.evaluate(() => window.__pending.start('1-2'));
@@ -12,15 +39,16 @@ const { launch, check, done, open, continueDialog, solveWithClicks } = require('
   await page.click('[data-node="node-b"]');
   const toast = await page.locator('.toast').innerText();
   check(toast.includes('0/1 nodes are available: 1 Insufficient cpu.'), 'refusal shows the real FailedScheduling message');
-  check(/Saw:/.test(toast) && /Why:/.test(toast), 'refusal says what it saw and why');
+  check((await page.locator('.toast .refusal .saw').innerText()).length > 10 && (await page.locator('.toast .refusal .why').innerText()).length > 10, 'refusal says what it saw and why');
   check((await page.locator('.yaml .hl').count()) > 0, 'the field that decided is highlighted in the YAML');
-  check((await page.locator('.chances i.used').count()) === 1, 'one chance used');
+  check((await page.locator('.hearts span:not(.on)').count()) === 1, 'one heart lost');
   await page.keyboard.press('Escape');
   check((await page.locator('.toast').count()) === 0, 'Esc closes the refusal');
 
   // Expert: one chance, the second refusal resets the level.
   await page.evaluate(() => { localStorage.setItem('pending.difficulty', '"expert"'); window.__pending.start('1-2'); });
   for (let k = 0; k < 2; k++) {
+    if (k) await page.keyboard.press('Escape');
     if ((await page.evaluate(() => window.__pending.view.selected)) !== 'db') await page.click('[data-pod="db"]');
     await page.click('[data-node="node-c"]');
   }
@@ -32,10 +60,10 @@ const { launch, check, done, open, continueDialog, solveWithClicks } = require('
 
   // Easy shows a plain-English line; expert does not.
   await page.evaluate(() => window.__pending.start('1-2'));
-  check((await page.locator('.inspector .plain').count()) === 1, 'easy: plain-English pod line shown');
+  check((await page.locator('.plainline').count()) === 1, 'easy: plain-English pod line shown');
 
   // Stuck: schedule with a pod that can't go anywhere shows the full Pending event.
-  await page.evaluate(() => window.__pending.start('1-1'));
+  await page.evaluate(() => window.__pending.start('1-1')); await skipCoach(page);
   for (const [pod, node] of [['web-1', 'node-a'], ['web-2', 'node-b']]) {
     if ((await page.evaluate(() => window.__pending.view.selected)) !== pod) await page.click(`[data-pod="${pod}"]`);
     await page.click(`[data-node="${node}"]`);
@@ -50,19 +78,21 @@ const { launch, check, done, open, continueDialog, solveWithClicks } = require('
   } else check(false, 'Schedule enabled once nothing else fits');
 
   // Undo and take back.
-  await page.evaluate(() => window.__pending.start('1-1'));
+  await page.evaluate(() => window.__pending.start('1-1')); await skipCoach(page);
+  await pick(page, 'db');
   await page.click('[data-node="node-a"]');
   await page.keyboard.press('u');
   check((await page.evaluate(() => window.__pending.play.queue.length)) === 3, 'U undoes the last placement');
   if ((await page.evaluate(() => window.__pending.view.selected)) !== 'db') await page.click('[data-pod="db"]');
   await page.click('[data-node="node-a"]');
-  await page.dblclick('[data-chip="db"]');
-  check((await page.evaluate(() => window.__pending.play.queue.length)) === 3, 'double-click takes a placed pod back');
+  await page.keyboard.press('Escape'); // put down the pod in hand, then a click on a placed pod sends it back
+  await page.click('[data-chip="db"]');
+  check((await page.evaluate(() => window.__pending.play.queue.length)) === 3, 'clicking a placed pod takes it back');
 
   // Hints cost a star.
-  await page.evaluate(() => window.__pending.start('1-1'));
+  await page.evaluate(() => window.__pending.start('1-1')); await skipCoach(page);
   await page.click('.actions button:has-text("Hint")');
-  check(/Hint:/.test(await page.locator('.msg').innerText()), 'hint names a pod and a node');
+  check(/Hint:/.test(await page.locator('.status').innerText()), 'hint names a pod and a node');
   const stars = await solveWithClicks(page);
   check(stars === '1 of 3 stars' || stars === '2 of 3 stars', `a hint means fewer than 3 stars (${stars})`);
   await page.evaluate(() => document.querySelector('.veil')?.remove());

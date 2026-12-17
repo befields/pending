@@ -1,4 +1,4 @@
-// Phone, tablet, laptop and big screen: nothing spills sideways, every node card is reachable,
+// Phone, tablet, laptop and big screen: nothing spills sideways, every node label is on screen,
 // buttons are big enough to tap, and the 3D board draws. Writes shots/ for a look.
 const fs = require('fs');
 const path = require('path');
@@ -18,10 +18,11 @@ const SIZES = { a: [[375, 812], [768, 1024]], b: [[1280, 800], [1920, 1080]] };
       await page.evaluate((i) => window.__pending.start(i), id);
       await page.waitForTimeout(500);
       check(!(await overflow()), `${tag} ${id}: no sideways scroll`);
-      const small = await page.evaluate(() => [...document.querySelectorAll('.actions .btn, .pod, .node')].filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && (r.height < 32 || r.width < 32); }).length);
+      const small = await page.evaluate(() => [...document.querySelectorAll('.hud-bottom .btn, .hud-top button, .rack-tag')].filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && (r.height < 32 || r.width < 32); }).length);
       check(small === 0, `${tag} ${id}: tap targets at least 32 px`);
-      const nodes = await page.evaluate(() => [...document.querySelectorAll('.node')].map((n) => { n.scrollIntoView(); const r = n.getBoundingClientRect(); return r.width > 0 && r.right <= innerWidth + 1 && r.left >= -1; }));
-      check(nodes.every(Boolean), `${tag} ${id}: every node card can be brought into view`);
+      await waitFrames(page, (await page.evaluate(() => window.__pending.frames())) + 3);
+      const nodes = await page.evaluate(() => [...document.querySelectorAll('.rack-tag')].map((n) => { const r = n.getBoundingClientRect(); return r.width > 0 && r.right <= innerWidth + 1 && r.left >= -1 && r.top >= 0 && r.bottom <= innerHeight; }));
+      check(nodes.length > 0 && nodes.every(Boolean), `${tag} ${id}: every node label is on screen`);
       await page.screenshot({ path: path.join(SHOTS, `size-${id}-${tag}.png`) });
     }
     const f0 = await page.evaluate(() => window.__pending.frames());

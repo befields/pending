@@ -76,11 +76,20 @@ async function solveWithClicks(page) {
       const stars = document.querySelector('.veil .stars')?.getAttribute('aria-label') ?? null;
       const hint = p.phase === 'placing' && !veil ? p.hint() : null;
       const pp = p.pendingPreempt ? { node: p.pendingPreempt.node, victims: p.pendingPreempt.victims.map((v) => v.name) } : null;
-      return { phase: p.phase, veil, stars, hint, pp };
+      const v = window.__pending.view;
+      const coach = v.coaching ? v.coach[v.coachAt] : null;
+      return { phase: p.phase, veil, stars, hint, pp, coach, toast: !!document.querySelector('.toast'), sel: v.selected };
     });
     if (st.stars) return st.stars;
     if (st.phase === 'none') throw new Error('no puzzle running');
     if (st.veil) { await continueDialog(page); continue; }
+    if (st.toast) { await page.keyboard.press('Escape'); continue; }
+    if (st.phase === 'won') { await page.waitForSelector('.veil', { timeout: 15000 }); continue; }
+    // The guided level: do what the coach asks.
+    const c = st.coach;
+    if (c && c.next) { await page.click('.coach .btn.primary'); continue; }
+    if (c && c.expect === 'select') { await page.click(`[data-pod="${c.pod}"]`); continue; }
+    if (c && (c.expect === 'refuse' || c.expect === 'place')) { await page.click(`[data-node="${c.node}"]`); continue; }
     if (st.phase === 'preemptNode') { await page.click(`[data-node="${st.pp.node}"]`); continue; }
     if (st.phase === 'preemptVictims') {
       for (const v of st.pp.victims) await page.click(`[data-chip="${v}"]`);
@@ -94,11 +103,24 @@ async function solveWithClicks(page) {
       await page.click(`[data-node="${st.hint.node}"]`);
       continue;
     }
+    if (await page.locator('.actions .btn.primary').isDisabled()) throw new Error(`stuck with the main button off: ${JSON.stringify(st)}`);
     await page.click('.actions .btn.primary');
   }
   throw new Error('puzzle did not finish');
 }
 
+/** Turns off the coach of the guided level, for tests that use level 1-1 as a plain puzzle. */
+async function skipCoach(page) {
+  await page.evaluate(() => { const v = window.__pending.view; v.coach = []; v.selected = v.play.queue[0]?.name ?? null; v.render(); });
+}
+
+/** Picks up a waiting pod (clicking its tag) unless it is already in hand. */
+async function pick(page, pod) {
+  if ((await page.evaluate(() => window.__pending.view.selected)) !== pod) await page.click(`[data-pod="${pod}"]`);
+}
+
 module.exports.open = open;
+module.exports.skipCoach = skipCoach;
+module.exports.pick = pick;
 module.exports.continueDialog = continueDialog;
 module.exports.solveWithClicks = solveWithClicks;

@@ -9,8 +9,9 @@ together leave exactly one way to do it.
 1. A wave of pods arrives in the queue. The player places each on a node.
 2. A node that breaks a rule refuses the pod, with the real `FailedScheduling` message, what the
    game saw ("node-c has 1536Mi left") and why that refuses it. The deciding field in the pod's YAML
-   is highlighted. A refusal costs a chance (5 on Easy, 3 on Normal, 1 on Expert); running out
-   resets the level and lists every miss.
+   is highlighted. A refusal costs a heart (5 on Easy, 3 on Normal, 1 on Expert); running out
+   resets the level and lists every miss. A placement that holds is confirmed just as plainly: a
+   green line, a green flash, and the pod dropping into the rack.
 3. **Schedule** commits the wave. Then an event may happen: a drain, a zone failing, a DaemonSet
    rolling out, a node joining, a high-priority pod arriving. A layout that only worked "for now"
    fails here, so the player plans ahead.
@@ -37,17 +38,37 @@ every booth level, while the answer bot wins all of them with three stars.
 
 ## Teaching
 
+The player is assumed to be brand new to Kubernetes and OpenShift.
+
+- **Start here** opens four short screens before any level (pods, nodes, the scheduler, your job),
+  each shown live in the 3D hall. **Terms** opens a plain-English glossary from anywhere, and the
+  first level card of each world lists that world's new words.
+- Level 1-1 is guided: a coach bubble points at one thing at a time, ignores off-script clicks,
+  makes the player try a node that is too small (a free mistake, to see what a refusal looks like),
+  then hands over for the last pods and Schedule.
 - Field guide cards the first time a field appears, shown among look-alikes.
-- Easy mode adds one plain-English line under each pod, limited to the fields taught so far.
+- Easy mode adds one plain-English line for the pod in hand, limited to the fields taught so far.
+- Easy and Normal warn as soon as a pod no longer fits on any node, and say how to take a pod back.
 - After each world: three check questions (topics the player missed come first, options shuffled)
   and a review: "You can now…", what tripped you up, and where to read more.
 - A "What I learned" log keeps each solved level's idea.
 
 ## Look
 
-A dark ops-console theme (and a light one): glass node towers in three.js, aligned over DOM node
-cards that carry everything readable, so the game is fully playable without WebGL, by keyboard and
-with a screen reader. Motion is reduced with the system setting or `M`.
+A 3D server hall in three.js, dark or light. Each node is a rack whose lit slots are its free CPU
+(one slot is 250m) and whose dark, striped slots are reserved for the system (capacity minus
+allocatable); a gauge on the side shows memory. Taints are an amber gate, a cordon is red tape, and
+zones are floor islands. Pods are little robots, sized by their CPU request, that wait in line and
+hop into a rack, where they become a block of the slots they use.
+
+Everything readable is a DOM label that rides on the scene: rack labels (name, free CPU and memory,
+labels and taints) and pod tags (name and requests) are real buttons, so the game is fully playable
+by keyboard and with a screen reader, and without WebGL the labels sit in rows and still carry the
+game. One glass HUD at the top (level, progress, hearts, Terms) and one at the bottom (the pod in
+hand, a status line, Undo, Hint, Schedule) frame the hall; the camera fits the racks into the space
+between them and beside the spec drawer. On a tall phone screen more than three racks split into
+two staggered rows. Red is kept for the one main action. Motion is reduced with the system setting
+or `M`.
 
 ## Deferred to a later version
 

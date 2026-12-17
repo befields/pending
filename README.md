@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/screenshots/title.webp" alt="Title screen: the word Pending with blinking dots above glass node towers filling with pod blocks" width="800">
+<img src="docs/screenshots/title.webp" alt="Title screen: the word Pending with blinking dots over a 3D server hall where little pod robots hop into racks" width="800">
 
 <h1>Pending</h1>
 
@@ -18,7 +18,7 @@
 
 ## What it is
 
-*Pending* is a Sudoku-style logic puzzle built as one offline HTML file. You are the scheduler. Pods wait in a queue; you put each one on a node. A node refuses a pod that breaks a rule and shows the same `FailedScheduling` event a real cluster prints, so you learn the real wording while you play. After a wave is placed, things happen: a node drains, a zone fails, a DaemonSet rolls out, a high-priority pod arrives and someone gets evicted.
+*Pending* is a Sudoku-style logic puzzle built as one offline HTML file. You are the scheduler. Pods (little robots) wait in line in a 3D server hall; you put each one into a rack (a node). A node refuses a pod that breaks a rule and shows the same `FailedScheduling` event a real cluster prints, so you learn the real wording while you play. After a wave is placed, things happen: a node drains, a zone fails, a DaemonSet rolls out, a high-priority pod arrives and someone gets evicted.
 
 Every puzzle is proven by a solver that runs the same rules as the game: exactly one answer, and a trap (a common misreading, like "limits count") that would lead to a different answer, so you can't solve it by luck while holding the misconception. Design notes: [`docs/design.md`](docs/design.md). Every fact and its source: [`docs/facts.md`](docs/facts.md).
 
@@ -40,21 +40,29 @@ The last level of each world is a **Why Pending?** case: one stuck pod, its real
 
 Open `pending.html` by double-clicking it. It needs no network.
 
-Click a pod, then click a node (or drag it there). When everything that can run is placed, press **Schedule**. Each refusal costs a chance; out of chances, the level resets. No refusals and no hints earns three stars.
+**New to Kubernetes and OpenShift?** Press **Start here**. Four short screens explain pods, nodes and the scheduler with the 3D hall, then the first level walks you through one move at a time: a coach bubble points at what to click, lets you make one safe mistake to see what a refusal looks like, and hands over once you've got it. **Terms** (top right, any time) opens a plain-English glossary, and each world's first level card lists the new words it uses.
+
+Click a pod, then click a rack. Every move gets a clear answer:
+
+- **Right:** a green line says the pod is running on that node, the rack flashes green and the pod drops into it.
+- **Wrong:** the rack shakes red and a card says what the scheduler saw, why it said no, and the exact event a real cluster prints. Wide screens also open the pod's spec with the deciding field highlighted. It costs a heart (♥ top right); out of hearts, the level resets.
+
+When every pod that can run has a rack, the **Schedule** button pulses; press it. No mistakes and no hints earns three stars.
 
 | | Keyboard | Mouse / touch |
 | --- | --- | --- |
-| Place the selected pod | 1–9 (node number) | click or tap the node |
+| Place the selected pod | 1–9 (node number) | click or tap the rack or its label |
 | Previous / next pod | `[` `]` | click or tap the pod |
-| Take a pod back | U (undo) | double-click it on the node |
+| Take a pod back | U (undo) | click it in the rack (with no pod in hand) |
+| What a pod needs, what a node has | | Spec, or the `i` on a rack label |
 | Schedule | S | Schedule |
 | Hint (costs stars) | H | Hint |
-| Close, deselect | Esc | OK |
+| Close, put the pod down | Esc | Got it, × |
 | Light / dark, motion | L, M | Options |
 
 ### Modes
 
-- **Levels:** 37 levels over six worlds and a finale. Difficulty: **Easy** (5 chances, a plain-English line under each pod), **Normal** (3 chances), **Expert** (1 chance, YAML only).
+- **Levels:** 37 levels over six worlds and a finale. Difficulty: **Easy** (5 hearts, a plain-English line for the pod in hand), **Normal** (3 hearts), **Expert** (1 heart, YAML only). Easy and Normal warn you when a pod no longer fits on any node.
 - **Booth run:** four levels in a row (limits, tolerations, spread, one Why Pending? case), about five minutes, then a review.
 
 Progress is saved in this browser only.
@@ -63,8 +71,16 @@ Progress is saved in this browser only.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/play.webp" alt="World 4, Spread evenly: the queue on the left, glass node towers over node cards in three zones, the pod's YAML in the inspector"></td>
-    <td width="50%"><img src="docs/screenshots/refused.webp" alt="A refused drop: the FailedScheduling event, what the scheduler saw and why, with the deciding field highlighted in the YAML"></td>
+    <td width="50%"><img src="docs/screenshots/basics.webp" alt="The basics, step 3: two racks have taken the web and api pods, the db pod waits with a Pending tag because no node has 2.5 CPU free, under a card that explains the scheduler"></td>
+    <td width="50%"><img src="docs/screenshots/guided.webp" alt="The guided first level: a coach bubble over the node-b rack asks the player to click it to see what happens on a node that is too small"></td>
+  </tr>
+  <tr>
+    <td align="center">The basics, for someone brand new</td>
+    <td align="center">The guided first level</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/play.webp" alt="World 4, Spread evenly: racks on three zone islands, pod robots waiting in line with their CPU and memory tags, the pod spec open on the right"></td>
+    <td width="50%"><img src="docs/screenshots/refused.webp" alt="A refusal: a card says what the scheduler saw, why it said no and the FailedScheduling event, with the deciding field highlighted in the spec"></td>
   </tr>
   <tr>
     <td align="center">Placing pods</td>
